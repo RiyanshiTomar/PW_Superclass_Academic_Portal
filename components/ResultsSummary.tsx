@@ -10,6 +10,7 @@ import { passRuleFor, passMarksFor } from '@/lib/passing'
 import { Alert, Card, PageHeader } from '@/components/PortalShell'
 import TestWiseResults from '@/components/TestWiseResults'
 import { seriesOf } from '@/lib/series'
+import { groupSittings, combineMarks } from '@/lib/test-groups'
 
 type Scope = 'central' | 'admin' | 'branch' | 'batch-manager' | 'faculty'
 type Batch = { id: string; name: string; centre_id: string; batch_manager_id: string | null; programs?: { name: string } | { name: string }[] | null }
@@ -132,11 +133,23 @@ export default function ResultsSummary({ scope = 'central' }: { scope?: Scope })
   }, [batchId, batchTests])
 
   // Per-test summary using each test's own max/pass.
+  // One row per sitting: papers of the same test on the same date (set up per
+  // subject / faculty) are combined — students sat one exam.
   const perTest = useMemo(() => {
-    return batchTests.map((t) => {
-      const rows = results.filter((r) => r.test_id === t.id)
-      // Pass mark: the test's own, else the program's passing criteria.
-      return { test: t, summary: summarize(rows, t.max_marks, passMarksFor(t, rule)), rows }
+    return groupSittings(batchTests, (t) => passMarksFor(t, rule)).map(({ test, papers }) => {
+      if (papers.length === 1) {
+        const rows = results.filter((r) => r.test_id === test.id)
+        // Pass mark: the test's own, else the program's passing criteria.
+        return { test, summary: summarize(rows, test.max_marks, passMarksFor(test, rule)), rows }
+      }
+      const regnos = Array.from(new Set(results.filter((r) => papers.some((p) => p.id === r.test_id)).map((r) => r.regno)))
+      const rows = regnos.flatMap((regno) => {
+        const per = papers.map((p) => results.find((r) => r.test_id === p.id && r.regno === regno))
+        const m = combineMarks(per)
+        const any = per.find(Boolean)
+        return m && any ? [{ ...any, test_id: test.id, marks: m.marks, absent: m.absent }] : []
+      })
+      return { test, summary: summarize(rows, test.max_marks, test.pass_marks), rows }
     })
   }, [batchTests, results, rule])
 
@@ -263,7 +276,10 @@ export default function ResultsSummary({ scope = 'central' }: { scope?: Scope })
                 <tbody className="divide-y divide-neutral-100">
                   {perTest.map(({ test, summary }) => (
                     <tr key={test.id} onClick={() => { if (summary.entered > 0) { setSeriesKey(seriesOf(test.name).key); setView('test') } }} className={`hover:bg-neutral-50/60 ${summary.entered > 0 ? 'cursor-pointer' : ''}`} title={summary.entered > 0 ? 'Open test-wise view' : undefined}>
-                      <td className="px-5 py-2 font-medium text-neutral-900">{test.name}</td>
+                      <td className="px-5 py-2 font-medium text-neutral-900">
+                        {test.name}
+                        {test.papers.length > 1 && <div className="text-[11px] font-normal text-neutral-500" title="Same test, same date — set up as separate papers because different faculty teach; the result is combined.">{test.papers.length} papers combined: {test.papers.map((p) => (p.subject_id && subjectNames.get(p.subject_id)) || 'Full').join(' + ')}</div>}
+                      </td>
                       <td className="px-3 py-2 text-neutral-500">{fmtDate(test.test_date)}</td>
                       <td className="px-3 py-2 text-neutral-500">{test.test_type}</td>
                       <td className="px-3 py-2">{summary.attempted}{summary.absent ? ` · ${summary.absent} ab` : ''}</td>

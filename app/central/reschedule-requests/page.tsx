@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { getAppUser } from '@/lib/auth'
-import { addExtraLecture, preponeChapter, cancelClassAt, moveClassAt, assignSubstituteAt, classInfoAt } from '@/lib/planners'
+import { addExtraLecture, preponeChapter, cancelClassAt, moveClassAt, assignSubstituteAt, classInfoAt, substituteOwnSubject } from '@/lib/planners'
 import { rescheduleTest } from '@/lib/tests'
 import { freeFacultyForSlot } from '@/lib/scheduling'
 import { notify } from '@/lib/notifications'
@@ -86,6 +86,8 @@ export default function RescheduleRequestsPage() {
   const [freeFac, setFreeFac] = useState<{ id: string; full_name: string; teachesSubject: boolean }[]>([])
   const [freeLoading, setFreeLoading] = useState(false)
   const [subBusy, setSubBusy] = useState(false)
+  // Faculty → the subject they teach in the class's batch (for "own subject").
+  const [ownSubject, setOwnSubject] = useState<Map<string, { id: string; name: string }>>(new Map())
 
   useEffect(() => {
     loadRequests()
@@ -218,7 +220,17 @@ export default function RescheduleRequestsPage() {
     const info = await classInfoAt(supabase, refOf(req))
     // A substitute only makes sense for a class that is still ahead (today or later).
     if (!info || info.cancelled || !info.centreId || !info.startTime || info.date < new Date().toISOString().slice(0, 10)) { setFreeLoading(false); return }
-    const free = await freeFacultyForSlot(supabase, { centreId: info.centreId, subjectId: info.subjectId, date: info.date, startTime: info.startTime, durationMinutes: info.durationMinutes, excludeFacultyId: info.facultyId })
+    const [free, { data: sl }] = await Promise.all([
+      freeFacultyForSlot(supabase, { centreId: info.centreId, subjectId: info.subjectId, date: info.date, startTime: info.startTime, durationMinutes: info.durationMinutes, excludeFacultyId: info.facultyId }),
+      supabase.from('batch_schedules').select('faculty_id, subject_id, subjects(name)').eq('batch_id', info.batchId),
+    ])
+    const m = new Map<string, { id: string; name: string }>()
+    for (const r of (sl ?? []) as { faculty_id: string | null; subject_id: string | null; subjects: { name: string } | { name: string }[] | null }[]) {
+      if (!r.faculty_id || !r.subject_id || r.subject_id === info.subjectId || m.has(r.faculty_id)) continue
+      const n = Array.isArray(r.subjects) ? r.subjects[0]?.name : r.subjects?.name
+      m.set(r.faculty_id, { id: r.subject_id, name: n ?? 'their subject' })
+    }
+    setOwnSubject(m)
     setFreeFac(free); setFreeLoading(false)
   }
 
@@ -236,6 +248,24 @@ export default function RescheduleRequestsPage() {
     await notify(supabase, facultyId, { type: 'planner', title: 'Substitute class assigned to you', body: `You take the class on ${fmt(req.original_date)}${req.original_start_time ? ` at ${req.original_start_time.slice(0, 5)}` : ''} — check your calendar.`, link: '/faculty/calendar' })
     setSubBusy(false); setCancelReview(null); setReviewNotes('')
     setMessage({ type: 'success', text: `Class kept — ${facultyName} assigned as substitute. It shows on the calendar with a Substitute tag.` })
+    loadRequests()
+  }
+
+  // The substitute teaches THEIR subject's next topic in this slot.
+  async function assignOwnSubject(req: RescheduleRequest, facultyId: string, facultyName: string, subj: { id: string; name: string }) {
+    const reviewNotes = notesOf(req.id)
+    setSubBusy(true); setMessage(null)
+    const { data: { user } } = await supabase.auth.getUser()
+    const appUser = user ? await getAppUser(supabase, user) : null
+    if (!appUser) { setSubBusy(false); setMessage({ type: 'error', text: 'Session expired.' }); return }
+    const res = await substituteOwnSubject(supabase, refOf(req), facultyId, subj.id)
+    if (!res.ok) { setSubBusy(false); setMessage({ type: 'error', text: 'Could not assign substitute: ' + (res.error ?? '') }); return }
+    await supabase.from('reschedule_requests').update({ status: 'approved', reviewed_by: appUser.id, reviewed_at: new Date().toISOString(), review_notes: `${reviewNotes ? reviewNotes + ' · ' : ''}Substitute: ${facultyName} (own subject ${subj.name})` }).eq('id', req.id)
+    const when = `${fmt(req.original_date)}${req.original_start_time ? ` at ${req.original_start_time.slice(0, 5)}` : ''}`
+    await notify(supabase, req.requested_by, { type: 'reschedule', title: 'Cancellation handled', body: `Your class on ${when} is cancelled; ${facultyName} takes the slot with ${subj.name}. Your topics moved to your next classes.`, link: isBM(req) ? '/batch-manager/classes' : '/faculty/calendar' })
+    await notify(supabase, facultyId, { type: 'planner', title: 'Extra class for you', body: `You take the class on ${when} — your next ${subj.name} topic${res.topic ? `: ${res.topic}` : ''}.`, link: '/faculty/calendar' })
+    setSubBusy(false); setCancelReview(null); setReviewNotes('')
+    setMessage({ type: 'success', text: `Done — ${facultyName} teaches ${subj.name}${res.topic ? ` (“${res.topic}”)` : ''} in this slot; the cancelled subject's topics moved to its next classes.` })
     loadRequests()
   }
 
@@ -358,9 +388,14 @@ export default function RescheduleRequestsPage() {
                     <div key={f.id} className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border ${f.teachesSubject ? 'bg-emerald-50/60 border-emerald-200' : 'bg-neutral-50 border-neutral-200'}`}>
                       <div className="min-w-0">
                         <div className="text-sm font-medium text-neutral-900 truncate">{f.full_name}</div>
-                        <div className="text-[11px] text-neutral-500">{f.teachesSubject ? 'Teaches this subject · free' : 'Free at this slot'}</div>
+                        <div className="text-[11px] text-neutral-500">{f.teachesSubject ? 'Teaches this subject · free' : 'Free at this slot'}{ownSubject.get(f.id) ? ` · teaches ${ownSubject.get(f.id)!.name} in this batch` : ''}</div>
                       </div>
-                      <button onClick={() => assignSubstitute(cancelReview, f.id, f.full_name)} disabled={subBusy} className="shrink-0 h-8 px-3 bg-violet-600 hover:bg-violet-700 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg">Assign &amp; keep</button>
+                      <div className="shrink-0 flex flex-col gap-1">
+                        {ownSubject.get(f.id) && (
+                          <button onClick={() => assignOwnSubject(cancelReview, f.id, f.full_name, ownSubject.get(f.id)!)} disabled={subBusy} title="They teach their own next topic in this slot; the cancelled subject's topics move to its next classes." className="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg">Own subject ({ownSubject.get(f.id)!.name}) — next topic</button>
+                        )}
+                        <button onClick={() => assignSubstitute(cancelReview, f.id, f.full_name)} disabled={subBusy} title="They teach the same topic in place of the original teacher." className="h-8 px-3 bg-violet-600 hover:bg-violet-700 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg">Same topic</button>
+                      </div>
                     </div>
                   ))}
                 </div>

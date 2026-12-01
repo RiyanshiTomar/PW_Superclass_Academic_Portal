@@ -1150,3 +1150,44 @@ export async function decidePastLectures(supabase: SupabaseClient, batchId: stri
   const r = await realignBatchPlanner(supabase, batchId)
   return r.ok ? { ok: true } : { ok: false, error: r.error }
 }
+
+/** Substitute who teaches THEIR OWN subject: the class on ref.date/time is
+ *  given to `facultyId`, who teaches the next topic of `subjectId` (their
+ *  subject in this batch) there. The original class is cancelled (its topics
+ *  move to the next class of that subject), the substitute's next lecture moves
+ *  into this slot (a one-day timetable slot), and the planner re-flows — so
+ *  both subjects stay in order with no gap. */
+export async function substituteOwnSubject(supabase: SupabaseClient, ref: ClassRef, facultyId: string, subjectId: string): Promise<{ ok: boolean; error?: string; topic?: string }> {
+  const f = await findClass(supabase, ref)
+  if (f.error) return { ok: false, error: f.error }
+  if (f.cancelled) return { ok: false, error: 'This class is already cancelled.' }
+  const batchId = f.row?.batch_id ?? f.slot?.batch_id
+  if (!batchId) return { ok: false, error: 'Could not find this class.' }
+  if (f.row?.status === 'conducted') return { ok: false, error: 'This class is already conducted.' }
+  const startTime = (ref.startTime ?? f.row?.start_time ?? f.slot?.start_time ?? '').slice(0, 5)
+  const duration = f.row?.duration_minutes ?? (f.slot ? toMinutes(f.slot.end_time.slice(0, 5)) - toMinutes(f.slot.start_time.slice(0, 5)) : 60)
+  const classroomId = f.row?.classroom_id ?? f.slot?.classroom_id ?? null
+
+  // The substitute's next topic in their subject.
+  const { data: nextRows } = await supabase.from('batch_planners').select('id, topic_name, chapter, planned_date')
+    .eq('batch_id', batchId).eq('subject_id', subjectId).eq('is_buffer', false)
+    .not('status', 'in', '(conducted,cancelled)').gte('planned_date', ref.date).order('planned_date').order('start_time').order('id').limit(1)
+  const next = (nextRows ?? [])[0] as { id: string; topic_name: string | null; chapter: string | null } | undefined
+  if (!next) return { ok: false, error: 'This teacher has no topic left to teach in their subject for this batch — use “Same topic” instead.' }
+
+  // 1. The original class doesn't happen (its topics flow to the next class).
+  const c = await cancelClassAt(supabase, ref)
+  if (!c.ok) return { ok: false, error: c.error }
+  // 2. A one-day class of the substitute's subject in this slot.
+  const slotErr = await addOneDaySlot(supabase, { batchId, subjectId, facultyId, classroomId, date: ref.date, startTime, durationMinutes: duration })
+  if (slotErr) return { ok: false, error: `Class cancelled, but the substitute slot failed: ${slotErr}` }
+  // 3. Their next topic moves in.
+  const { error } = await supabase.from('batch_planners').update({
+    planned_date: ref.date, start_time: startTime, duration_minutes: duration, classroom_id: classroomId, faculty_id: facultyId,
+    shifted_for_test_id: null, shifted_from_date: null,
+  }).eq('id', next.id)
+  if (error) return { ok: false, error: error.message }
+  // 4. Both subjects re-flow (from tomorrow on).
+  await realignBatchPlanner(supabase, batchId)
+  return { ok: true, topic: [next.chapter, next.topic_name].filter(Boolean).join(' · ') }
+}

@@ -8,6 +8,7 @@ import { getAppUser, getUserCentreIds, type AppUser } from '@/lib/auth'
 import { weeklySlotActiveOn, WEEKLY_SLOT_COLS } from '@/lib/utils'
 import { passRuleFor, passMarksFor, overallResult, type ScoreLine } from '@/lib/passing'
 import { seriesOf } from '@/lib/series'
+import { groupSittings, combineMarks } from '@/lib/test-groups'
 import { Alert, Card, PageHeader } from '@/components/PortalShell'
 
 // ============================================================
@@ -253,16 +254,31 @@ export default function StudentOverview({ scope = 'central' }: { scope?: Scope }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [classDays, students, attIdx])
 
+  // Sittings: papers of the same test on the same date (set up per subject /
+  // faculty) show as ONE combined test in the student's record.
+  const sittings = useMemo(() => groupSittings(tests, (t) => passMarksFor(t, rule)), [tests, rule])
+  const sitMark = (papers: Test[], regno: string) => combineMarks(papers.map((p) => markIdx.get(`${p.id}|${regno}`)))
+  const sitStats = useMemo(() => {
+    const out = new Map<string, { avg: number | null; sorted: number[] }>()
+    for (const { test, papers } of sittings) {
+      if (papers.length === 1) { const st = testStats.get(test.id); if (st) out.set(test.id, st); continue }
+      const ps = students.map((s) => pctOf(sitMark(papers, s.regno) as Mark | undefined, test.max_marks)).filter((x): x is number => x != null)
+      out.set(test.id, { avg: ps.length ? round1(ps.reduce((a, b) => a + b, 0) / ps.length) : null, sorted: ps.sort((a, b) => b - a) })
+    }
+    return out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sittings, students, markIdx, testStats])
+
   // ---- The selected student ----
   const student = students.find((s) => s.regno === regno) ?? null
   // One student's record. Only tests held till today — upcoming ones are not
   // part of a marksheet.
   const buildView = (student: Student) => {
     const today = todayISO()
-    const rows = tests.filter((t) => t.test_date <= today).map((t) => {
-      const m = markIdx.get(`${t.id}|${student.regno}`)
+    const rows = sittings.filter(({ test }) => test.test_date <= today).map(({ test: t, papers }) => {
+      const m = sitMark(papers, student.regno) as Mark | undefined
       const p = pctOf(m, t.max_marks)
-      const st = testStats.get(t.id)
+      const st = sitStats.get(t.id)
       const rank = p != null && st ? st.sorted.findIndex((x) => x <= p) + 1 : null
       const status = m?.absent ? 'absent' : m && m.marks != null ? 'scored' : t.test_date > today ? 'upcoming' : 'pending'
       return { t, m, p, avg: st?.avg ?? null, rank, of: st?.sorted.length ?? 0, status }
@@ -297,7 +313,7 @@ export default function StudentOverview({ scope = 'central' }: { scope?: Scope }
   }
   const view = useMemo(() => (student ? buildView(student) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [student, tests, markIdx, testStats, overallRank, classDays, attIdx, rule, subjectNames, seriesRank])
+    [student, tests, markIdx, testStats, overallRank, classDays, attIdx, rule, subjectNames, seriesRank, sittings, sitStats])
 
   // ---- Downloads (CSV — opens in Excel / Google Sheets) ----
   const cell = (v: string | number | null | undefined) => {
@@ -329,7 +345,7 @@ export default function StudentOverview({ scope = 'central' }: { scope?: Scope }
     }
     const subjRows = v.result.subjects.map((x) => `<tr><td>${esc(x.name)}</td><td class="n">${x.pct != null ? `${x.pct}%` : '—'}</td></tr>`).join('')
     const testRows = v.rows.map((r) => `<tr>
-      <td>${esc(r.t.name)}</td><td>${esc(fmtDate(r.t.test_date))}</td><td>${esc(r.t.test_type)} · ${esc(r.t.part_type)}</td>
+      <td>${esc(r.t.name)}${r.t.papers.length > 1 ? `<div class="muted" style="font-size:10px">${r.t.papers.length} papers combined: ${esc(r.t.papers.map((p) => (p.subject_id && subjectNames.get(p.subject_id)) || 'Full').join(' + '))}</div>` : ''}</td><td>${esc(fmtDate(r.t.test_date))}</td><td>${esc(r.t.test_type)} · ${esc(r.t.part_type)}</td>
       <td class="n">${r.status === 'scored' ? `${esc(r.m!.marks)}${r.t.max_marks ? ` / ${esc(r.t.max_marks)}` : ''}` : '—'}</td>
       <td class="n">${r.p != null ? `${round1(r.p)}%` : '—'}</td>
       <td class="n">${r.avg != null ? `${r.avg}%` : '—'}</td>
@@ -616,7 +632,7 @@ ${v.months.length ? `<table><thead><tr><th>Month</th><th>Class days</th><th>Pres
                       <tbody className="divide-y divide-neutral-100">
                         {view.rows.map((r) => (
                           <tr key={r.t.id} className="hover:bg-neutral-50/60">
-                            <td className="px-5 py-2 font-medium text-neutral-900">{r.t.name}</td>
+                            <td className="px-5 py-2 font-medium text-neutral-900">{r.t.name}{r.t.papers.length > 1 && <div className="text-[11px] font-normal text-neutral-500" title="Same test, same date — separate papers because different faculty teach; combined here.">{r.t.papers.length} papers combined: {r.t.papers.map((p) => (p.subject_id && subjectNames.get(p.subject_id)) || 'Full').join(' + ')}</div>}</td>
                             <td className="px-3 py-2 text-neutral-500 whitespace-nowrap">{fmtDate(r.t.test_date)}</td>
                             <td className="px-3 py-2 text-neutral-500">{r.t.test_type} · {r.t.part_type}</td>
                             <td className="px-3 py-2 whitespace-nowrap">

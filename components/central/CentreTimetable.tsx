@@ -167,6 +167,18 @@ export default function CentreTimetable({ scope = 'central' }: { scope?: 'centra
           tag: substitute ? 'Substitute' : slot.effective_from && slot.effective_from === slot.effective_to ? 'Extra / moved' : undefined,
         })
       })
+      // A cancelled class whose slot (same room & time) is now taken by another
+      // class — a substitute teaching their own subject — shows as that class,
+      // tagged, not as two blocks on top of each other.
+      for (let i = out.length - 1; i >= 0; i--) {
+        const x = out[i]
+        if (x.kind !== 'cancelled') continue
+        const by = out.find((c) => c.kind === 'class' && c.roomId === x.roomId && c.batch === x.batch && c.startMin < x.endMin && c.endMin > x.startMin)
+        if (!by) continue
+        by.tag = 'Substitute'
+        by.faculty = `${by.faculty} (in place of ${x.faculty} · ${x.subject})`
+        out.splice(i, 1)
+      }
       ;(testRes.data ?? []).forEach((t, i) => {
         const st = toMinutes((t.start_time as string).slice(0, 5))
         const batch = batchNameById.get(t.batch_id as string) ?? 'Batch'

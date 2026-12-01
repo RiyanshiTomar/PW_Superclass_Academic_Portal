@@ -4,6 +4,8 @@ import { isDateInRange } from '@/lib/validation'
 import { notifyUsers } from '@/lib/notifications'
 import { resolveTestConflicts, shiftSubjectForward, validateTestSlot } from '@/lib/tests'
 import { realignBatchPlanner } from '@/lib/realign'
+import { classIdsFromRows } from '@/lib/audit-match'
+import { WEEKLY_SLOT_COLS as WEEKLY_COLS_FOR_FLOW } from '@/lib/utils'
 import { fetchAll } from '@/lib/supabase/fetch-all'
 
 // ============================================================
@@ -1062,4 +1064,89 @@ export async function consumeTaughtTopic(
   if (error) return { merged: false }
   await realignBatchPlanner(supabase, a.batchId)
   return { merged: true }
+}
+
+// ============================================================
+// Planner tools for Central (Edit Planner).
+// ============================================================
+
+const normName = (x: string | null | undefined) => (x ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+const istToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
+const addDay = (d: string, n: number) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10) }
+
+/** Put a subject's upcoming topics in syllabus order: chapters as ordered in
+ *  Concept Tags (topics of one chapter keep their own order; chapters not in
+ *  Concept Tags keep their place at the end), then re-flow onto the class
+ *  dates. Only lectures from tomorrow on move; nothing is deleted. */
+export async function arrangeBySyllabus(supabase: SupabaseClient, batchId: string, subjectId: string): Promise<{ ok: boolean; error?: string; changed: number }> {
+  const from = addDay(istToday(), 1)
+  const [{ data: lecs, error }, { data: chaps }] = await Promise.all([
+    supabase.from('batch_planners').select('id, chapter, planned_date, start_time').eq('batch_id', batchId).eq('subject_id', subjectId)
+      .eq('is_buffer', false).not('status', 'in', '(conducted,cancelled)').gte('planned_date', from).order('planned_date').order('start_time').order('id'),
+    supabase.from('chapters').select('name, sequence_no').eq('subject_id', subjectId),
+  ])
+  if (error) return { ok: false, error: error.message, changed: 0 }
+  const list = (lecs ?? []) as { id: string; chapter: string | null; planned_date: string; start_time: string | null }[]
+  if (list.length < 2) return { ok: true, changed: 0 }
+  const seq = new Map(((chaps ?? []) as { name: string; sequence_no: number | null }[]).map((c) => [normName(c.name), c.sequence_no ?? 9999]))
+  const firstSeen = new Map<string, number>()
+  list.forEach((l, i) => { const k = normName(l.chapter); if (!firstSeen.has(k)) firstSeen.set(k, i) })
+  const sorted = list.map((l, i) => ({ l, i, s: seq.get(normName(l.chapter)) ?? 100000 + (firstSeen.get(normName(l.chapter)) ?? i) }))
+    .sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.l)
+  // Give the lectures the existing positions in the new order; the flow then
+  // re-syncs time / room / teacher to each slot.
+  let changed = 0
+  for (let i = 0; i < sorted.length; i++) {
+    const pos = list[i], l = sorted[i]
+    if (l.id === pos.id) continue
+    const { error: e } = await supabase.from('batch_planners').update({ planned_date: pos.planned_date, start_time: pos.start_time }).eq('id', l.id)
+    if (e) return { ok: false, error: e.message, changed }
+    changed++
+  }
+  const r = await realignBatchPlanner(supabase, batchId)
+  return r.ok ? { ok: true, changed } : { ok: false, error: r.error, changed }
+}
+
+export type PastNotHeld = { id: string; planned_date: string; start_time: string | null; chapter: string | null; topic_name: string | null; audited: boolean; plannedLater: boolean }
+
+/** A subject's past lectures whose date had no running class — they may never
+ *  have been taught (or the timetable of that day was changed later). */
+export async function pastNotHeldFor(supabase: SupabaseClient, batchId: string, subjectId: string): Promise<PastNotHeld[]> {
+  const today = istToday()
+  const [{ data: lecs }, { data: segs }] = await Promise.all([
+    supabase.from('batch_planners').select('id, batch_id, subject_id, planned_date, start_time, status, is_buffer, chapter, topic_name, lecture_audits(audit_status)').eq('batch_id', batchId).eq('subject_id', subjectId).order('planned_date').order('start_time'),
+    supabase.from('batch_schedules').select(`batch_id, subject_id, day_of_week, start_time, ${WEEKLY_COLS_FOR_FLOW}`).eq('batch_id', batchId).eq('subject_id', subjectId),
+  ])
+  type L = { id: string; batch_id: string; subject_id: string | null; planned_date: string; start_time: string | null; status: string; is_buffer: boolean; chapter: string | null; topic_name: string | null; lecture_audits: unknown }
+  const all = (lecs ?? []) as L[]
+  const past = all.filter((l) => l.planned_date < today)
+  const held = classIdsFromRows(past, (segs ?? []) as never)
+  const later = new Set(all.filter((l) => l.planned_date >= today && !l.is_buffer && l.status !== 'cancelled').map((l) => normName(l.topic_name)))
+  return past.filter((l) => !l.is_buffer && l.status !== 'conducted' && l.status !== 'cancelled' && !held.has(l.id)).map((l) => {
+    const a = Array.isArray(l.lecture_audits) ? l.lecture_audits[0] : l.lecture_audits
+    return { id: l.id, planned_date: l.planned_date, start_time: l.start_time, chapter: l.chapter, topic_name: l.topic_name, audited: !!a, plannedLater: later.has(normName(l.topic_name)) }
+  })
+}
+
+/** Central's decision on past lectures that had no class: 'taught' marks them
+ *  conducted; 'again' puts them back at the front of the upcoming topics (in
+ *  their order) and re-flows the planner. */
+export async function decidePastLectures(supabase: SupabaseClient, batchId: string, ids: string[], decision: 'taught' | 'again'): Promise<{ ok: boolean; error?: string }> {
+  if (!ids.length) return { ok: true }
+  if (decision === 'taught') {
+    const { error } = await supabase.from('batch_planners').update({ status: 'conducted', stage: 'Confirmed' }).in('id', ids)
+    return error ? { ok: false, error: error.message } : { ok: true }
+  }
+  const { data } = await supabase.from('batch_planners').select('id, planned_date, start_time').in('id', ids).order('planned_date').order('start_time').order('id')
+  const tomorrow = addDay(istToday(), 1)
+  const rows = (data ?? []) as { id: string }[]
+  for (let i = 0; i < rows.length; i++) {
+    // Tomorrow, with a tiny early time that keeps their order — the flow then
+    // places them first and gives each its real class time.
+    const t = `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`
+    const { error } = await supabase.from('batch_planners').update({ planned_date: tomorrow, start_time: t, status: 'planned' }).eq('id', rows[i].id)
+    if (error) return { ok: false, error: error.message }
+  }
+  const r = await realignBatchPlanner(supabase, batchId)
+  return r.ok ? { ok: true } : { ok: false, error: r.error }
 }

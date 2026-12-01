@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { rematerialiseLink } from '@/lib/planners'
+import PlannerTools from '@/components/central/PlannerTools'
 import { fetchMaster, type Master } from '@/lib/syllabus'
 import { toMinutes, DAYS } from '@/lib/utils'
 import { getTestsForBatch, type PlannerTest } from '@/lib/tests'
@@ -984,6 +985,9 @@ export default function EditPlanner() {
                 {scheduleLines(activeSubject).length ? scheduleLines(activeSubject).map((l) => <span key={l} className="inline-block mr-3 px-2 py-0.5 rounded bg-violet-50 text-violet-800 border border-violet-100">{l}</span>) : <span className="text-amber-700">No weekly slot in the Batch Scheduler yet.</span>}
                 <div className="text-neutral-400 mt-1">Lecture dates can only be on these days and dates — they follow the Batch Scheduler. Change the schedule there to use other days.</div>
               </div>
+            )}
+            {liveLinkId && filterBatch && activeSubject && (
+              <PlannerTools batchId={filterBatch} subjectId={activeSubject} subjectName={subjName(activeSubject)} onChanged={() => loadLiveRows(liveLinkId)} />
             )}
             {liveLinkId && (
               <div className="mt-3 pt-3 border-t border-neutral-100 flex flex-wrap items-center gap-2">

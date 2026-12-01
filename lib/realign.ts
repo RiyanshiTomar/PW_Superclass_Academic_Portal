@@ -22,8 +22,11 @@ import { classIdsFromRows } from '@/lib/audit-match'
 //    re-plan them deliberately.
 //  • Free slots left after the last topic become buffer (spare) classes — so
 //    a buffer never sits between topics.
-//  • Topics that don't fit before the end date are kept as they are and
-//    reported (Central adds classes or extends the batch) — never deleted.
+//  • Topics that don't fit before the end date are never deleted: they line
+//    up, in order, on the days after the batch end date (no class there — the
+//    planner and alerts show them as "doesn't fit") until Central adds classes
+//    or extends the batch. Keeping them in order there means re-running the
+//    flow never reshuffles the topic order.
 //
 // Past classes, conducted lectures and cancel markers are never touched.
 // Each lecture rides its slot's time, room and teacher (a substitute set for
@@ -150,9 +153,18 @@ export async function realignBatchPlanner(
 
     const stat: RealignSubject = { subjectId: sid, moved: 0, retimed: 0, unplaced: 0, buffersAdded: 0, buffersRemoved: 0, recovered: 0 }
     out.pastNotHeld += missed.length
+    const lastDay = slots.length && slots[slots.length - 1].date > batch.end_date ? slots[slots.length - 1].date : batch.end_date
     queue.forEach((r, i) => {
       const sl = slots[i]
-      if (!sl) { stat.unplaced++; return } // kept as is; reported
+      if (!sl) {
+        // Doesn't fit: park it, in order, on the days after the batch end.
+        stat.unplaced++
+        const k = i - slots.length + 1
+        const d = new Date(lastDay + 'T12:00:00'); d.setDate(d.getDate() + k)
+        const park = d.toISOString().slice(0, 10)
+        if (r.planned_date !== park) updates.push({ id: r.id, patch: { planned_date: park, ...(r.shifted_for_test_id ? { shifted_for_test_id: null, shifted_from_date: null } : {}) } })
+        return
+      }
       const dur = toMinutes(sl.end) - toMinutes(sl.start)
       const sameClass = r.planned_date === sl.date && hm(r.start_time) === sl.start
       const keepSub = sameClass && !!r.faculty_id && (!!r.substitute_for || substituted.has(r.id))

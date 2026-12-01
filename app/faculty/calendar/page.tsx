@@ -216,7 +216,7 @@ export default function FacultyCalendarPage() {
   function openModal(l: Lecture) {
     setSelected(l)
     // Today's class → only Cancel is allowed; future → all options.
-    setMode(l.planned_date === todayStr ? 'cancel' : 'reschedule')
+    setMode('reschedule')
     setNewDate('')          // force the faculty to pick a fresh date → loads available slots
     setNewTime('')
     setNewDuration(String(l.duration_minutes || 60))
@@ -588,13 +588,10 @@ export default function FacultyCalendarPage() {
                   <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">⏳ A request on this class is already pending with Central.</div>
                 )}
 
-                {selectedToday ? (
-                  // Today's class — only cancellation is allowed.
-                  <div className="mb-4">
-                    <div className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">This class is today — you can only <b>cancel</b> it now (reschedule / prepone / extra are for future classes).</div>
-                    <button onClick={() => setMode('cancel')} className="h-9 w-full rounded-lg text-sm font-semibold bg-red-600 text-white">Cancel Class</button>
-                  </div>
-                ) : (
+                {selectedToday && (
+                  <div className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">This class is today — send the request as early as you can so Central can act on it in time.</div>
+                )}
+                {(
                   <div className="grid grid-cols-2 gap-2 mb-4">
                     <button onClick={() => { setMode('reschedule'); setNewDate(''); setNewTime('') }} className={`h-9 rounded-lg text-sm font-semibold ${mode === 'reschedule' ? 'bg-violet-500 text-white' : 'bg-neutral-100 text-neutral-600'}`}>Reschedule</button>
                     <button onClick={() => { setMode('prepone'); setNewDate(todayStr) }} className={`h-9 rounded-lg text-sm font-semibold ${mode === 'prepone' ? 'bg-sky-600 text-white' : 'bg-neutral-100 text-neutral-600'}`}>Prepone Chapter</button>

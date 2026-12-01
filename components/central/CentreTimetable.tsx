@@ -164,7 +164,7 @@ export default function CentreTimetable({ scope = 'central' }: { scope?: 'centra
           key: `c${i}`, roomId: slot.classroom_id ?? '∅', startMin, endMin, kind: 'class', batch, subject,
           topic: kind === 'planned' ? (p?.topic_name ?? '') : '',
           faculty: substitute ? `${lecFaculty} (for ${slotFaculty})` : slotFaculty,
-          tag: substitute ? 'Substitute' : undefined,
+          tag: substitute ? 'Substitute' : slot.effective_from && slot.effective_from === slot.effective_to ? 'Extra / moved' : undefined,
         })
       })
       ;(testRes.data ?? []).forEach((t, i) => {

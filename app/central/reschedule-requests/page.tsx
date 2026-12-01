@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { getAppUser } from '@/lib/auth'
-import { addExtraLecture, preponeChapter, cancelClassAt, moveClassAt } from '@/lib/planners'
+import { addExtraLecture, preponeChapter, cancelClassAt, moveClassAt, assignSubstituteAt, classInfoAt } from '@/lib/planners'
 import { rescheduleTest } from '@/lib/tests'
 import { freeFacultyForSlot } from '@/lib/scheduling'
 import { notify } from '@/lib/notifications'
@@ -212,18 +212,13 @@ export default function RescheduleRequestsPage() {
   }
 
   // Cancel request → first show who's free for that slot (optional substitute).
+  const refOf = (req: RescheduleRequest) => ({ plannerId: req.planner_id ?? null, scheduleId: req.schedule_id ?? null, date: (req.original_date ?? '').slice(0, 10), startTime: req.original_start_time ?? null })
   async function openCancelReview(req: RescheduleRequest) {
     setCancelReview(req); setFreeFac([]); setFreeLoading(true); setMessage(null)
-    if (!req.planner_id) { setFreeLoading(false); return }
-    const { data: lec } = await supabase
-      .from('batch_planners')
-      .select('faculty_id, subject_id, planned_date, start_time, duration_minutes, batches(centre_id)')
-      .eq('id', req.planner_id).maybeSingle<{ faculty_id: string | null; subject_id: string | null; planned_date: string; start_time: string | null; duration_minutes: number; batches: { centre_id: string } | { centre_id: string }[] | null }>()
-    const centreId = lec ? (Array.isArray(lec.batches) ? lec.batches[0]?.centre_id : lec.batches?.centre_id) : null
-    // A substitute only makes sense for the same class, still ahead of us.
-    const stillThere = !!lec && lec.planned_date === (req.original_date ?? '').slice(0, 10) && lec.planned_date >= new Date().toISOString().slice(0, 10)
-    if (!lec || !stillThere || !lec.start_time || !centreId) { setFreeLoading(false); return }
-    const free = await freeFacultyForSlot(supabase, { centreId, subjectId: lec.subject_id, date: lec.planned_date, startTime: lec.start_time, durationMinutes: lec.duration_minutes, excludeFacultyId: lec.faculty_id })
+    const info = await classInfoAt(supabase, refOf(req))
+    // A substitute only makes sense for a class that is still ahead (today or later).
+    if (!info || info.cancelled || !info.centreId || !info.startTime || info.date < new Date().toISOString().slice(0, 10)) { setFreeLoading(false); return }
+    const free = await freeFacultyForSlot(supabase, { centreId: info.centreId, subjectId: info.subjectId, date: info.date, startTime: info.startTime, durationMinutes: info.durationMinutes, excludeFacultyId: info.facultyId })
     setFreeFac(free); setFreeLoading(false)
   }
 
@@ -234,14 +229,13 @@ export default function RescheduleRequestsPage() {
     const { data: { user } } = await supabase.auth.getUser()
     const appUser = user ? await getAppUser(supabase, user) : null
     if (!appUser) { setSubBusy(false); setMessage({ type: 'error', text: 'Session expired.' }); return }
-    if (!req.planner_id) { setSubBusy(false); setMessage({ type: 'error', text: 'This class has no planner lecture to give a substitute.' }); return }
-    const { error: uErr } = await supabase.from('batch_planners').update({ faculty_id: facultyId }).eq('id', req.planner_id).eq('planned_date', (req.original_date ?? '').slice(0, 10))
-    if (uErr) { setSubBusy(false); setMessage({ type: 'error', text: 'Could not assign substitute: ' + uErr.message }); return }
+    const res = await assignSubstituteAt(supabase, refOf(req), facultyId)
+    if (!res.ok) { setSubBusy(false); setMessage({ type: 'error', text: 'Could not assign substitute: ' + (res.error ?? '') }); return }
     await supabase.from('reschedule_requests').update({ status: 'approved', reviewed_by: appUser.id, reviewed_at: new Date().toISOString(), review_notes: `${reviewNotes ? reviewNotes + ' · ' : ''}Substitute: ${facultyName}` }).eq('id', req.id)
-    await notify(supabase, req.requested_by, { type: 'reschedule', title: 'Cancellation handled', body: `Central kept the class with a substitute (${facultyName}).`, link: '/faculty/calendar' })
-    await notify(supabase, facultyId, { type: 'planner', title: 'Class assigned to you', body: 'You have been assigned a substitute class — check your calendar.', link: '/faculty/calendar' })
+    await notify(supabase, req.requested_by, { type: 'reschedule', title: 'Cancellation handled', body: `Central kept the class with a substitute (${facultyName}).`, link: isBM(req) ? '/batch-manager/classes' : '/faculty/calendar' })
+    await notify(supabase, facultyId, { type: 'planner', title: 'Substitute class assigned to you', body: `You take the class on ${fmt(req.original_date)}${req.original_start_time ? ` at ${req.original_start_time.slice(0, 5)}` : ''} — check your calendar.`, link: '/faculty/calendar' })
     setSubBusy(false); setCancelReview(null); setReviewNotes('')
-    setMessage({ type: 'success', text: `Class kept — ${facultyName} assigned as substitute.` })
+    setMessage({ type: 'success', text: `Class kept — ${facultyName} assigned as substitute. It shows on the calendar with a Substitute tag.` })
     loadRequests()
   }
 

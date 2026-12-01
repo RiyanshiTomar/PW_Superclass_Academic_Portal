@@ -6,6 +6,7 @@ import { getAppUser } from '@/lib/auth'
 import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all'
 import { toMinutes, weeklySlotActiveOn } from '@/lib/utils'
 import { matchClasses, classLectureIds } from '@/lib/audit-match'
+import { consumeTaughtTopic } from '@/lib/planners'
 import { Alert, BtnPrimary, BtnSecondary, Card, PageHeader } from '@/components/PortalShell'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -452,6 +453,13 @@ export default function DailyLectureAudit() {
       }
     }
     if (!pid) { setSaving(''); return }
+    // A buffer class that taught a topic still waiting later in the planner:
+    // that later lecture is folded in here and the planner re-flows.
+    let foldNote = ''
+    if (lecture.kind !== 'planned' && taughtTopic) {
+      const f = await consumeTaughtTopic(supabase, { rowId: pid, batchId: lecture.batch_id, subjectId: lecture.subject_id, date: lecture.planned_date, topic: taughtTopic })
+      if (f.merged) foldNote = ' This topic was still planned later — it is now marked taught here and the following lectures moved up.'
+    }
 
     const allChecked = e.topic_check && e.duration_check && e.ppt_check
     const anyChecked = e.topic_check || e.duration_check || e.ppt_check
@@ -501,10 +509,10 @@ export default function DailyLectureAudit() {
 
       setMessage({
         type: 'success',
-        text: audit_status === 'audited'
+        text: (audit_status === 'audited'
           ? '✅ Audited! Lecture marked as conducted in planner.'
           : audit_status === 'flagged' ? '🚩 Flagged.'
-          : '⏳ Saved.',
+          : '⏳ Saved.') + foldNote,
       })
       // Update local state (a not-in-planner class is now a real lecture)
       const becameLecture = lecture.kind !== 'planned' && !!(taughtChapter || taughtTopic || e.topic_check)

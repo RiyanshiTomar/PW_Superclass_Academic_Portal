@@ -3,6 +3,7 @@ import { addDaysToDate, daysBetween, toMinutes } from '@/lib/utils'
 import { isDateInRange } from '@/lib/validation'
 import { notifyUsers } from '@/lib/notifications'
 import { resolveTestConflicts, shiftSubjectForward, validateTestSlot } from '@/lib/tests'
+import { realignBatchPlanner } from '@/lib/realign'
 import { fetchAll } from '@/lib/supabase/fetch-all'
 
 // ============================================================
@@ -439,6 +440,13 @@ export async function rematerialiseLink(
 
   const b = Array.isArray(link.batches) ? link.batches[0] : link.batches
   if (!b) return { ok: false, imported: 0, errors: ['Batch not found.'] }
+
+  // Rebuilding deletes every lecture of the link — never once the batch has
+  // history (a conducted / audited / past class): that would erase it.
+  const todayIST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
+  const { count: history } = await supabase.from('batch_planners').select('id', { count: 'exact', head: true })
+    .eq('link_id', linkId).eq('is_buffer', false).or(`status.eq.conducted,planned_date.lt.${todayIST}`)
+  if (history) return { ok: false, imported: 0, errors: ['This planner is already running for the batch (it has past or conducted classes), so it can’t be rebuilt — that would erase them. Change its lectures in Edit Planner instead; dates re-flow automatically.'] }
 
   await supabase.from('batch_planners').delete().eq('link_id', linkId)
   const result = await materialise(
@@ -990,4 +998,68 @@ export async function moveClassAt(supabase: SupabaseClient, ref: ClassRef, newDa
     id = data.id as string
   }
   return moveClass(supabase, id, newDate, newTime, override)
+}
+
+/** Keep the class on ref.date/time but have another faculty take it. The
+ *  original teacher is remembered (substitute_for), so re-flowing the planner
+ *  keeps the substitute on that exact class. */
+export async function assignSubstituteAt(supabase: SupabaseClient, ref: ClassRef, facultyId: string): Promise<{ ok: boolean; error?: string }> {
+  const f = await findClass(supabase, ref)
+  if (f.error) return { ok: false, error: f.error }
+  if (f.cancelled) return { ok: false, error: 'This class is already cancelled.' }
+  if (f.row) {
+    if (f.row.status === 'conducted') return { ok: false, error: 'This class is already conducted.' }
+    const original = f.row.faculty_id ?? f.slot?.faculty_id ?? null
+    let { error } = await supabase.from('batch_planners').update({ faculty_id: facultyId, substitute_for: original }).eq('id', f.row.id)
+    if (error && /substitute_for/.test(error.message)) ({ error } = await supabase.from('batch_planners').update({ faculty_id: facultyId }).eq('id', f.row.id))
+    return error ? { ok: false, error: error.message } : { ok: true }
+  }
+  if (!f.slot) return { ok: false, error: 'Could not find this class on that date.' }
+  const row = {
+    batch_id: f.slot.batch_id, subject_id: f.slot.subject_id, faculty_id: facultyId, classroom_id: f.slot.classroom_id,
+    planned_date: ref.date, start_time: ref.startTime ?? f.slot.start_time,
+    duration_minutes: toMinutes(f.slot.end_time.slice(0, 5)) - toMinutes(f.slot.start_time.slice(0, 5)),
+    chapter: '', topic_name: '', is_buffer: true, status: 'planned', stage: 'Confirmed',
+  }
+  let { error } = await supabase.from('batch_planners').insert({ ...row, substitute_for: f.slot.faculty_id })
+  if (error && /substitute_for/.test(error.message)) ({ error } = await supabase.from('batch_planners').insert(row))
+  return error ? { ok: false, error: error.message } : { ok: true }
+}
+
+/** Where a class is: its batch, subject, centre, date, time and teacher. */
+export async function classInfoAt(supabase: SupabaseClient, ref: ClassRef): Promise<null | {
+  batchId: string; subjectId: string | null; centreId: string | null; date: string; startTime: string; durationMinutes: number; facultyId: string | null; cancelled: boolean
+}> {
+  const f = await findClass(supabase, ref)
+  if (f.error) return null
+  const batchId = f.row?.batch_id ?? f.slot?.batch_id
+  if (!batchId) return null
+  const { data: b } = await supabase.from('batches').select('centre_id').eq('id', batchId).maybeSingle<{ centre_id: string }>()
+  const startTime = (f.row?.start_time ?? ref.startTime ?? f.slot?.start_time ?? '').slice(0, 5)
+  const dur = f.row?.duration_minutes ?? (f.slot ? toMinutes(f.slot.end_time.slice(0, 5)) - toMinutes(f.slot.start_time.slice(0, 5)) : 60)
+  return { batchId, subjectId: f.row?.subject_id ?? f.slot?.subject_id ?? null, centreId: b?.centre_id ?? null, date: ref.date, startTime, durationMinutes: dur, facultyId: f.row?.faculty_id ?? f.slot?.faculty_id ?? null, cancelled: f.cancelled }
+}
+
+/** A buffer class audited as teaching topic T: if T is still waiting later in
+ *  the planner (same batch + subject), that later lecture is the one that was
+ *  taught — it is folded into this class and the rest of the planner re-flows,
+ *  so the topic isn't taught twice and no gap is left. */
+export async function consumeTaughtTopic(
+  supabase: SupabaseClient,
+  a: { rowId: string; batchId: string; subjectId: string | null; date: string; topic: string }
+): Promise<{ merged: boolean }> {
+  const norm = (x: string | null | undefined) => (x ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+  const topic = norm(a.topic)
+  if (!a.subjectId || !topic || topic === 'buffer class' || topic.startsWith('revision')) return { merged: false }
+  const { data } = await supabase.from('batch_planners').select('id, topic_name, planner_lecture_id, link_id')
+    .eq('batch_id', a.batchId).eq('subject_id', a.subjectId).eq('is_buffer', false)
+    .not('status', 'in', '(conducted,cancelled)').gt('planned_date', a.date).order('planned_date').order('start_time')
+  const later = ((data ?? []) as { id: string; topic_name: string | null; planner_lecture_id: string | null; link_id: string | null }[]).find((r) => r.id !== a.rowId && norm(r.topic_name) === topic)
+  if (!later) return { merged: false }
+  // Keep the template link on the taught row, then drop the duplicate.
+  if (later.planner_lecture_id) await supabase.from('batch_planners').update({ planner_lecture_id: later.planner_lecture_id, ...(later.link_id ? { link_id: later.link_id } : {}) }).eq('id', a.rowId)
+  const { error } = await supabase.from('batch_planners').delete().eq('id', later.id)
+  if (error) return { merged: false }
+  await realignBatchPlanner(supabase, a.batchId)
+  return { merged: true }
 }

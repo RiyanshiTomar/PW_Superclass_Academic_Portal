@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { rematerialiseLink } from '@/lib/planners'
+import { realignBatchPlanner } from '@/lib/realign'
 import PlannerTools from '@/components/central/PlannerTools'
 import { fetchMaster, type Master } from '@/lib/syllabus'
 import { toMinutes, DAYS } from '@/lib/utils'
@@ -838,8 +839,10 @@ export default function EditPlanner() {
       const toDelete = [...removedIdsRef.current].filter((id) => !keptIds.has(id) && liveOrigIdsRef.current.has(id))
       let deleted = 0
       if (toDelete.length) { const { error } = await supabase.from('batch_planners').delete().in('id', toDelete); if (!error) { deleted = toDelete.length; removedIdsRef.current = new Set() } }
+      // Keep the planner flowing: topics fill the class slots in order, no gaps.
+      const flow = await realignBatchPlanner(supabase, batchId)
       setSaving(false)
-      setMessage({ type: 'success', text: `Batch schedule saved — ${updated} updated${inserted ? `, ${inserted} added` : ''}${deleted ? `, ${deleted} removed` : ''}. This is the live plan for ${liveBatchLabel}.` })
+      setMessage({ type: 'success', text: `Batch schedule saved — ${updated} updated${inserted ? `, ${inserted} added` : ''}${deleted ? `, ${deleted} removed` : ''}.${flow.ok && flow.moved ? ` ${flow.moved} lecture(s) re-flowed onto the class dates in order.` : ''} This is the live plan for ${liveBatchLabel}.` })
       await loadLiveRows(liveLinkId)
       return
     }

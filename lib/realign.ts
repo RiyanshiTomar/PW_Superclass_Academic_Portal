@@ -14,12 +14,11 @@ import { classIdsFromRows } from '@/lib/audit-match'
 //    batch end date (several a day if the timetable has them), minus slots
 //    that clash with a test, hold a cancelled/rescheduled marker, or hold a
 //    conducted lecture.
-//  • The topics still to teach — every lecture not conducted/cancelled dated
-//    from tomorrow on — keep their order and fill those slots one after
-//    another, with no gaps. Nothing is dropped. Today's classes are never
-//    changed (they may be running), and older lectures are history: ones that
-//    never got a real class are only COUNTED (pastNotHeld), so Central can
-//    re-plan them deliberately.
+//  • The topics still to teach — every lecture not conducted/cancelled from
+//    now on — keep their order and fill those slots one after another, with
+//    no gaps. Nothing is dropped. A class that already started, or starts
+//    within 30 minutes, is never changed; older lectures are history: ones
+//    that never got a real class are only COUNTED (pastNotHeld).
 //  • Free slots left after the last topic become buffer (spare) classes — so
 //    a buffer never sits between topics.
 //  • Topics that don't fit before the end date are never deleted: they line
@@ -71,10 +70,12 @@ export async function realignBatchPlanner(
   const { data: batch } = await supabase.from('batches').select('start_date, end_date, status').eq('id', batchId).single<{ start_date: string; end_date: string; status: string }>()
   if (!batch) return { ...empty, ok: false, error: 'Batch not found.' }
   if (batch.status === 'Merged') return empty
-  // Today's classes may already be running — the flow starts tomorrow.
-  const tomorrow = (() => { const d = new Date(today + 'T12:00:00'); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10) })()
-  const from = batch.start_date > tomorrow ? batch.start_date : tomorrow
+  // A class that already started (or starts within 30 min) is left alone.
+  const nowMin = (() => { const p = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()).split(':').map(Number); return p[0] * 60 + p[1] })()
+  const cutoff = opts.today && opts.today !== today ? 0 : nowMin + 30
+  const from = batch.start_date > today ? batch.start_date : today
   if (from > batch.end_date) return empty
+  const locked = (date: string, time: string | null) => date < today || (date === today && toMinutes(hm(time) || '00:00') < cutoff)
 
   const baseCols = 'id, subject_id, faculty_id, planned_date, start_time, duration_minutes, classroom_id, status, is_buffer, link_id, shifted_for_test_id, chapter, topic_name'
   const loadRows = (cols: string) => fetchAll<Row>((f, t) => supabase.from('batch_planners').select(cols)
@@ -121,7 +122,7 @@ export async function realignBatchPlanner(
   for (const sid of subjectIds) {
     const mySegs = segs.filter((s) => s.subject_id === sid)
     const rows = rowRes.data.filter((r) => r.subject_id === sid)
-    const future = rows.filter((r) => r.planned_date >= from)
+    const future = rows.filter((r) => r.planned_date >= from && !locked(r.planned_date, r.start_time))
 
     // A slot is taken for good by a cancel/reschedule marker or a conducted class at its exact time.
     const fixed = new Set(future.filter((r) => r.status === 'cancelled' || (!r.is_buffer && r.status === 'conducted')).map((r) => `${r.planned_date}|${hm(r.start_time)}`))
@@ -140,6 +141,7 @@ export async function realignBatchPlanner(
           const s = toMinutes(st), x = toMinutes(en)
           if ((testsOn.get(ds) ?? []).some(([ts, te]) => s < te && x > ts)) continue
           if (fixed.has(`${ds}|${st}`)) continue
+          if (locked(ds, st)) continue
           slots.push({ date: ds, start: st, end: en, seg: sg })
         }
         d.setDate(d.getDate() + 1)

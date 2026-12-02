@@ -692,6 +692,9 @@ export default function EditPlanner() {
     for (const or of rows) {
       if (or.key === selfKey || or.planned_date !== date || or.status === 'conducted') continue
       if (!or.start_time) continue
+      // Two classes of the batch in DIFFERENT halls at once is allowed (the
+      // batch is split into groups); only the same hall clashes.
+      if (weekly.classroom && or.classroom_id && or.classroom_id !== weekly.classroom) continue
       const os = toMinutes(or.start_time.slice(0, 5))
       if (s < os + (or.duration_minutes || 60) && e > os) {
         return { ok: false, clashKey: or.key, error: `Clashes with ${subjName(or.subject_id)} “${or.topic_name || 'class'}” already at that time on ${fmtDate(date)}.` }

@@ -162,7 +162,7 @@ export default function CentreTimetable({ scope = 'central' }: { scope?: 'centra
         }
         out.push({
           key: `c${i}`, roomId: slot.classroom_id ?? '∅', startMin, endMin, kind: 'class', batch, subject,
-          topic: kind === 'planned' ? (p?.topic_name ?? '') : '',
+          topic: kind === 'planned' ? (p?.topic_name ?? '') : 'Spare class — revision / doubts',
           faculty: substitute ? `${lecFaculty} (for ${slotFaculty})` : slotFaculty,
           tag: substitute ? 'Substitute' : slot.effective_from && slot.effective_from === slot.effective_to ? 'Extra / moved' : undefined,
         })

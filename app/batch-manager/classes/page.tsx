@@ -219,7 +219,7 @@ export default function BatchManagerClasses() {
                   <tr key={c.key} className="align-top">
                     <td className="px-5 py-2.5 whitespace-nowrap font-semibold">{formatTime(c.start)}<div className="text-xs font-normal text-neutral-400">{c.minutes} min</div></td>
                     <td className="px-3 py-2.5"><div className="font-medium text-neutral-900">{c.batchName}</div><div className="text-xs text-neutral-400">{c.centre}</div></td>
-                    <td className="px-3 py-2.5"><div className="font-medium">{c.subject}</div><div className="text-xs text-neutral-500">{c.kind === 'planned' ? [c.chapter, c.topic].filter(Boolean).join(' · ') : 'No topic in planner (buffer class)'}</div></td>
+                    <td className="px-3 py-2.5"><div className="font-medium">{c.subject}</div><div className="text-xs text-neutral-500">{c.kind === 'planned' ? [c.chapter, c.topic].filter(Boolean).join(' · ') : 'Spare class — revision / doubts'}</div></td>
                     <td className="px-3 py-2.5 text-neutral-700">{c.faculty}</td>
                     <td className="px-3 py-2.5 text-neutral-500">{c.room}</td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap">

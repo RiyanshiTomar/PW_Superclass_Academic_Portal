@@ -478,7 +478,7 @@ export default function FacultyCalendarPage() {
                             <div className="font-semibold text-sm text-neutral-900 truncate">{batch?.name ?? 'Batch'}</div>
                             {l.chapter && <div className="text-xs font-medium text-violet-700 truncate">{l.chapter}</div>}
                             {l.topic_name && <div className="text-xs text-neutral-500 truncate">{l.topic_name}</div>}
-                            {l.slotOnly && <div className="text-xs text-sky-700 truncate">{one(l.subjects)?.name ?? 'Class'} · no topic in planner yet</div>}
+                            {l.slotOnly && <div className="text-xs text-sky-700 truncate">{one(l.subjects)?.name ?? 'Class'} · spare class — revision / doubts</div>}
                             {req && (
                               <div className={`text-[10px] font-semibold mt-0.5 ${reqPending ? 'text-amber-600' : req.status === 'approved' ? 'text-emerald-600' : 'text-rose-500'}`}>
                                 {reqPending ? '⏳ Pending' : req.status === 'approved' ? '✓ Approved' : '✕ Rejected'}
@@ -501,7 +501,7 @@ export default function FacultyCalendarPage() {
 
         <div className="flex flex-wrap gap-3 mt-4 text-xs text-neutral-500">
           <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-emerald-100 inline-block" /> Upcoming</span>
-          <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-sky-100 inline-block" /> Class, no topic in planner yet</span>
+          <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-sky-100 inline-block" /> Spare class (revision / doubts)</span>
           <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-neutral-200 inline-block" /> Conducted</span>
           <span className="flex items-center gap-1"><span className="text-amber-600 font-bold">⏳</span> Request pending</span>
         </div>
@@ -537,7 +537,7 @@ export default function FacultyCalendarPage() {
                     </div>
                     {l.slotOnly && (
                       <div className="mt-1.5 rounded-lg bg-sky-50 border border-sky-100 px-2 py-1 text-xs text-sky-800">
-                        <b>{one(l.subjects)?.name ?? 'Class'}</b> — on your timetable, but the planner has no topic for it yet (buffer / free class). Ask Central to plan it.
+                        <b>{one(l.subjects)?.name ?? 'Class'}</b> — a spare class: it is on your timetable, but the planner has no topic left for it. Use it for revision / doubts (or ask Central to plan a topic).
                       </div>
                     )}
                     {l.chapter && (

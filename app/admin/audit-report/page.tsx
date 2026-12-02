@@ -196,7 +196,7 @@ export default function AuditReportPage() {
           batch_id: sl.batch_id, subject_id: sl.subject_id, faculty_id: pick.p?.faculty_id ?? sl.faculty_id,
           planned_date: date, start_time: sl.start_time,
           duration_minutes: toMinutes(sl.end_time.slice(0, 5)) - toMinutes(sl.start_time.slice(0, 5)),
-          chapter: '', topic_name: 'Not in planner (buffer class)',
+          chapter: '', topic_name: 'Spare class — revision / doubts (no planner topic)',
           batches: sl.batches, subjects: sl.subjects, app_users: pick.p?.app_users ?? sl.app_users,
         } as PlannerAuditRow)
       }

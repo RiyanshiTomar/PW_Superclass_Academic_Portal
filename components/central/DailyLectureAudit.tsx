@@ -706,7 +706,7 @@ export default function DailyLectureAudit() {
                   {lecture.key === firstBufferKey && (
                     <tr>
                       <td colSpan={13} className="px-3 py-2.5 bg-sky-50/70 border-y border-sky-100 text-xs text-sky-900">
-                        <b>Buffer classes · {bufferCount}</b> — the batch has a class at this time as per its schedule, but the planner kept it free (a buffer day for revision, doubts or catch-up). Note what was taught, or tap <b>Revision / Doubt</b>, then audit as usual.
+                        <b>Spare classes · {bufferCount}</b> — the batch has a class at this time as per its timetable, but the planner has no topic left for it (that subject&apos;s planned topics are done, or the class is extra). Use it for revision / doubts: note what was taught, or tap <b>Revision / Doubt</b>, then audit as usual.
                       </td>
                     </tr>
                   )}
@@ -730,7 +730,7 @@ export default function DailyLectureAudit() {
                           <div className="flex items-center gap-1.5">
                             <span className="inline-block px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-sky-100 text-sky-800 border border-sky-200"
                               title="Scheduled class with no topic planned (buffer day)">
-                              Buffer class
+                              Spare class
                             </span>
                             <button type="button"
                               onClick={() => setEdits(prev => ({ ...prev, [lecture.key]: { ...prev[lecture.key], chapter: 'Revision', topic: 'Revision / doubt class' } }))}

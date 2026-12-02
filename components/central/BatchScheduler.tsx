@@ -664,6 +664,13 @@ export default function BatchScheduler({ scope = 'central' }: { scope?: 'central
           const facName = faculty.find((f) => f.id === flat[i].faculty_id)?.full_name ?? 'This faculty'
           return fail(`${facName} is booked twice on ${day} (${flat[i].start_time}–${flat[i].end_time} and ${flat[j].start_time}–${flat[j].end_time}) during overlapping dates (${dateWindow(flat[i])}). Change the time, day, or active dates of one class.`)
         }
+        // The batch's students can't be in two classes at once. (One-day rows
+        // are moved / extra / substitute classes the portal placed itself.)
+        const oneDay = (r: FlatSchedule) => !!r.effective_from && r.effective_from === r.effective_to
+        if (!oneDay(flat[i]) && !oneDay(flat[j]) && (flat[i].subject_id !== flat[j].subject_id || flat[i].start_time !== flat[j].start_time)) {
+          const sn = (id: string | null) => subjects.find((s) => s.id === id)?.name ?? 'a class'
+          return fail(`This batch would have two classes at the same time on ${day}: ${sn(flat[i].subject_id)} ${flat[i].start_time}–${flat[i].end_time} and ${sn(flat[j].subject_id)} ${flat[j].start_time}–${flat[j].end_time} (overlapping dates ${dateWindow(flat[i])}). Change the time or day of one of them.`)
+        }
         if (flat[i].classroom_id && flat[i].classroom_id === flat[j].classroom_id) {
           return fail(`Room "${roomName(flat[i].classroom_id!)}" is used by two classes on ${day} at overlapping times (${flat[i].start_time}–${flat[i].end_time} and ${flat[j].start_time}–${flat[j].end_time}) during overlapping dates (${dateWindow(flat[i])}). Change the room, time, or active dates.`)
         }

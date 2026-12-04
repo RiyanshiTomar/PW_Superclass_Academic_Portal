@@ -33,7 +33,7 @@ type AuditRow = {
   duration_check: boolean
   ppt_check: boolean
   remarks: string | null
-  audit_status: 'pending' | 'audited' | 'flagged'
+  audit_status: 'pending' | 'audited' | 'flagged' | 'cancelled'
   audited_by_name: string | null
   audited_at: string | null
 }
@@ -59,8 +59,9 @@ function statusBadge(s: AuditRow['audit_status']) {
     pending: 'bg-amber-100 text-amber-800 border-amber-300',
     audited: 'bg-emerald-100 text-emerald-800 border-emerald-300',
     flagged: 'bg-red-100 text-red-800 border-red-300',
+    cancelled: 'bg-neutral-100 text-neutral-600 border-neutral-300',
   }
-  const icon = { pending: '⏳', audited: '✅', flagged: '🚩' }
+  const icon = { pending: '⏳', audited: '✅', flagged: '🚩', cancelled: '✖' }
   return (
     <span className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold rounded-full border ${map[s]}`}>
       {icon[s]} {s.charAt(0).toUpperCase() + s.slice(1)}
@@ -113,6 +114,7 @@ type PlannerAuditRow = {
   id: string; faculty_id: string | null; planned_date: string; start_time: string | null; duration_minutes: number; chapter: string; topic_name: string
   batch_id: string; subject_id: string | null; is_buffer: boolean; status: string
   batches: unknown; subjects: unknown; app_users: unknown; lecture_audits: unknown
+  cancelled?: boolean; cancel_note?: string | null
 }
 type SlotAuditRow = { id: string; batch_id: string; subject_id: string | null; faculty_id: string | null; day_of_week: number; start_time: string; end_time: string; effective_from: string | null; effective_to: string | null; batches: unknown; subjects: unknown; app_users: unknown }
 
@@ -174,6 +176,25 @@ export default function AuditReportPage() {
     const error = pRes.error ?? sRes.error
     if (error) { setMessage({ type: 'error', text: error }); setLoading(false); return }
 
+    // Why a class was cancelled: the approved request for it (batch + subject + date + time).
+    type Req = { reason: string | null; review_notes: string | null; original_date: string; original_start_time: string | null
+      requested_date: string | null; requested_start_time: string | null; batch_schedules: unknown; batch_planners: unknown }
+    const { data: reqs } = await fetchAll<Req>((from, to) => supabase.from('reschedule_requests')
+      .select('reason, review_notes, original_date, original_start_time, requested_date, requested_start_time, batch_schedules(batch_id, subject_id), batch_planners(batch_id, subject_id)')
+      .eq('status', 'approved').gte('original_date', filterFrom).lte('original_date', filterTo)
+      .order('id').range(from, to) as unknown as PromiseLike<{ data: Req[] | null; error: { message: string } | null }>)
+    const cancelNotes = new Map<string, string>()
+    for (const r of reqs) {
+      const ref = (one(r.batch_schedules as never) ?? one(r.batch_planners as never)) as { batch_id: string; subject_id: string | null } | null
+      if (!ref) continue
+      const moved = r.requested_date ? `Rescheduled to ${fmtDate(r.requested_date)}${r.requested_start_time ? ` ${r.requested_start_time.slice(0, 5)}` : ''}` : ''
+      const sub = r.review_notes && /Substitute:/.test(r.review_notes) ? r.review_notes.slice(r.review_notes.indexOf('Substitute:')) : ''
+      const note = [moved, sub, r.reason ? `Reason: ${r.reason}` : ''].filter(Boolean).join(' · ')
+      const base = `${ref.batch_id}|${ref.subject_id ?? ''}|${r.original_date}`
+      if (r.original_start_time) cancelNotes.set(`${base}|${r.original_start_time.slice(0, 5)}`, note)
+      if (!cancelNotes.has(base)) cancelNotes.set(base, note)
+    }
+
     // Every class = every running timetable slot that day, matched to its
     // planner lecture (same rule as Daily Lecture Audit and the calendar). A
     // class whose planner row is a buffer — or that has no planner row — is
@@ -188,8 +209,24 @@ export default function AuditReportPage() {
       const lectures = byDate.get(date) ?? []
       const dow = day.getDay()
       const slots = sRes.data.filter((x) => x.day_of_week === dow && weeklySlotActiveOn(x, date))
-      for (const pick of matchClasses(slots, lectures)) {
+      for (const pick of matchClasses(slots, lectures, { keepCancelled: true })) {
         if (pick.kind === 'planned' && pick.p) { planners.push(pick.p); continue }
+        if (pick.kind === 'cancelled') {
+          // A cancelled class still counts — shown with a Cancelled mark, never pending.
+          const sl = pick.slot
+          const base = `${sl.batch_id}|${sl.subject_id ?? ''}|${date}`
+          const marker = !pick.p.topic_name || pick.p.topic_name === 'Class cancelled'
+          planners.push({
+            ...pick.p, lecture_audits: null, cancelled: true,
+            cancel_note: cancelNotes.get(`${base}|${sl.start_time.slice(0, 5)}`) ?? cancelNotes.get(base) ?? null,
+            batch_id: sl.batch_id, subject_id: sl.subject_id, faculty_id: pick.p.faculty_id ?? sl.faculty_id,
+            planned_date: date, start_time: sl.start_time,
+            duration_minutes: toMinutes(sl.end_time.slice(0, 5)) - toMinutes(sl.start_time.slice(0, 5)),
+            chapter: marker ? '' : pick.p.chapter, topic_name: marker ? 'Class cancelled' : `Class cancelled (was: ${pick.p.topic_name})`,
+            batches: sl.batches, subjects: sl.subjects, app_users: pick.p.app_users ?? sl.app_users,
+          })
+          continue
+        }
         const sl = pick.slot
         planners.push({
           ...(pick.p ?? { id: `slot:${sl.id}:${date}`, lecture_audits: null, is_buffer: true, status: 'planned' }),
@@ -236,8 +273,8 @@ export default function AuditReportPage() {
         topic_check:      audit?.topic_check   ?? false,
         duration_check:   audit?.duration_check ?? false,
         ppt_check:        audit?.ppt_check      ?? false,
-        remarks:          audit?.remarks         ?? null,
-        audit_status:     (audit?.audit_status as AuditRow['audit_status']) ?? 'pending',
+        remarks:          p.cancelled ? (p.cancel_note || 'Class cancelled for this date') : audit?.remarks ?? null,
+        audit_status:     p.cancelled ? 'cancelled' : (audit?.audit_status as AuditRow['audit_status']) ?? 'pending',
         audited_by_name:  auditor?.full_name ?? null,
         audited_at:       audit?.audited_at  ?? null,
       }
@@ -297,6 +334,7 @@ export default function AuditReportPage() {
     audited: number
     flagged: number
     pending: number
+    cancelled: number
     pct:     number
     byDate:  Map<string, { total: number; done: number }>
   }
@@ -307,8 +345,10 @@ export default function AuditReportPage() {
     filtered.forEach(r => {
       const key  = r.owner_id ?? '__unassigned__'
       const name = r.owner_name ?? 'Unassigned'
-      if (!map.has(key)) map.set(key, { owner_id: r.owner_id, owner_name: name, total: 0, audited: 0, flagged: 0, pending: 0, pct: 0, byDate: new Map() })
+      if (!map.has(key)) map.set(key, { owner_id: r.owner_id, owner_name: name, total: 0, audited: 0, flagged: 0, pending: 0, cancelled: 0, pct: 0, byDate: new Map() })
       const od = map.get(key)!
+      // Cancelled classes are counted on their own — not in the audit total.
+      if (r.audit_status === 'cancelled') { od.cancelled++; return }
       od.total++
       if (r.audit_status === 'audited') od.audited++
       else if (r.audit_status === 'flagged') od.flagged++
@@ -396,6 +436,7 @@ export default function AuditReportPage() {
               <option value="pending">⏳ Pending</option>
               <option value="audited">✅ Audited</option>
               <option value="flagged">🚩 Flagged</option>
+              <option value="cancelled">✖ Cancelled</option>
             </select>
           </div>
           <BtnSecondary onClick={() => { setFilterOwner(''); setFilterCentre(''); setFilterFaculty(''); setFilterStatus('') }}>Clear</BtnSecondary>
@@ -408,12 +449,13 @@ export default function AuditReportPage() {
       {/* ── View toggle + Stats ── */}
       {!loading && (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             {[
-              { label: 'Total lectures', value: filtered.length,                                           color: 'text-neutral-700' },
+              { label: 'Total lectures', value: filtered.filter(r => r.audit_status !== 'cancelled').length,                                           color: 'text-neutral-700' },
               { label: 'Pending',        value: filtered.filter(r => r.audit_status === 'pending').length,  color: 'text-amber-600'   },
               { label: 'Audited',        value: filtered.filter(r => r.audit_status === 'audited').length,  color: 'text-emerald-600' },
               { label: 'Flagged',        value: filtered.filter(r => r.audit_status === 'flagged').length,  color: 'text-red-600'     },
+              { label: 'Cancelled',      value: filtered.filter(r => r.audit_status === 'cancelled').length, color: 'text-neutral-600' },
             ].map(s => (
               <Card key={s.label} className="p-4 text-center">
                 <div className={`text-2xl font-bold ${s.color}`}>{s.value}</div>
@@ -453,6 +495,7 @@ export default function AuditReportPage() {
                 <th className={thCls + ' text-center'}>Audited</th>
                 <th className={thCls + ' text-center'}>Flagged</th>
                 <th className={thCls + ' text-center'}>Pending</th>
+                <th className={thCls + ' text-center'}>Cancelled</th>
                 <th className={thCls + ' text-center'}>Done %</th>
                 {allDates.slice(0, 14).map(d => (
                   <th key={d} className={thCls + ' text-center min-w-[90px]'}>
@@ -463,7 +506,7 @@ export default function AuditReportPage() {
             </thead>
             <tbody>
               {summary.length === 0 ? (
-                <tr><td colSpan={6 + allDates.length} className={tdCls + ' text-center text-neutral-400 py-8'}>No data for selected filters.</td></tr>
+                <tr><td colSpan={7 + allDates.length} className={tdCls + ' text-center text-neutral-400 py-8'}>No data for selected filters.</td></tr>
               ) : summary.map(od => (
                 <tr key={od.owner_id ?? '__unassigned__'} className="hover:bg-neutral-50">
                   <td className={tdCls + ' font-semibold'}>
@@ -474,6 +517,7 @@ export default function AuditReportPage() {
                   <td className={tdCls + ' text-center text-emerald-700 font-semibold'}>{od.audited}</td>
                   <td className={tdCls + ' text-center text-red-700 font-semibold'}>{od.flagged}</td>
                   <td className={tdCls + ' text-center text-amber-700 font-semibold'}>{od.pending}</td>
+                  <td className={tdCls + ' text-center text-neutral-500 font-semibold'}>{od.cancelled}</td>
                   <td className={tdCls + ' text-center'}>
                     <div className="flex items-center justify-center gap-2">
                       <div className="w-16 bg-neutral-200 rounded-full h-1.5">
@@ -534,7 +578,7 @@ export default function AuditReportPage() {
               {filtered.length === 0 ? (
                 <tr><td colSpan={16} className={tdCls + ' text-center text-neutral-400 py-8'}>No data for selected filters.</td></tr>
               ) : filtered.map(r => (
-                <tr key={r.planner_id} className={`hover:bg-neutral-50 ${r.audit_status === 'audited' ? 'bg-emerald-50/30' : r.audit_status === 'flagged' ? 'bg-red-50/30' : ''}`}>
+                <tr key={r.planner_id} className={`hover:bg-neutral-50 ${r.audit_status === 'audited' ? 'bg-emerald-50/30' : r.audit_status === 'flagged' ? 'bg-red-50/30' : r.audit_status === 'cancelled' ? 'bg-neutral-100/70 text-neutral-500' : ''}`}>
                   <td className={tdCls}>{fmtDate(r.planned_date)}</td>
                   <td className={tdCls}>
                     {fmt(r.start_time)}

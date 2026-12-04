@@ -17,7 +17,9 @@ type Lecture = {
   // planned   = a real planner lecture
   // buffer    = the weekly class ran on a reserved buffer slot (no topic planned)
   // unplanned = the weekly class has no planner row at all
-  kind: 'planned' | 'buffer' | 'unplanned'
+  // cancelled = the class was cancelled / rescheduled for this date (shown, not audited)
+  kind: 'planned' | 'buffer' | 'unplanned' | 'cancelled'
+  cancel_note: string | null
   planned_date: string
   start_time: string | null
   duration_minutes: number | null
@@ -40,7 +42,7 @@ type Lecture = {
   duration_check: boolean
   ppt_check: boolean
   remarks: string
-  audit_status: 'pending' | 'audited' | 'flagged'
+  audit_status: 'pending' | 'audited' | 'flagged' | 'cancelled'
 }
 
 type PlannerRow = {
@@ -192,7 +194,8 @@ export default function DailyLectureAudit() {
     const slots = sRes.data.filter((s) => weeklySlotActiveOn(s, date))
 
     // Each running weekly slot ↔ its planner row (shared rule, lib/audit-match).
-    const picks = matchClasses(slots, planners)
+    // Cancelled classes are kept too — shown with a Cancelled mark, not audited.
+    const picks = matchClasses(slots, planners, { keepCancelled: true })
     const mins = (t: string | null) => (t ? toMinutes(t.slice(0, 5)) : 0)
 
     if (picks.length === 0) {
@@ -200,7 +203,7 @@ export default function DailyLectureAudit() {
       setEdits({})
     } else {
       // Existing audit rows
-      const ids = picks.map((x) => x.p?.id).filter((x): x is string => !!x)
+      const ids = picks.filter((x) => x.kind !== 'cancelled').map((x) => x.p?.id).filter((x): x is string => !!x)
       const { data: audits } = await fetchAllIn<AuditRow>(ids, (chunk, from, to) => supabase
         .from('lecture_audits')
         .select('id, batch_planner_id, lecture_link, topic_check, duration_check, ppt_check, remarks, audit_status')
@@ -208,18 +211,41 @@ export default function DailyLectureAudit() {
       const auditMap = new Map<string, AuditRow>()
       for (const a of audits) auditMap.set(a.batch_planner_id, a)
 
+      // Why a class was cancelled: the approved request for that class.
+      const cancelNotes = new Map<string, string>()
+      if (picks.some((x) => x.kind === 'cancelled')) {
+        type Req = { reason: string | null; review_notes: string | null; original_start_time: string | null; requested_date: string | null; requested_start_time: string | null
+          batch_schedules: unknown; batch_planners: unknown }
+        const { data: reqs } = await supabase.from('reschedule_requests')
+          .select('reason, review_notes, original_start_time, requested_date, requested_start_time, batch_schedules(batch_id, subject_id), batch_planners(batch_id, subject_id)')
+          .eq('status', 'approved').eq('original_date', date)
+        for (const r of (reqs ?? []) as Req[]) {
+          const ref = (one(r.batch_schedules as never) ?? one(r.batch_planners as never)) as { batch_id: string; subject_id: string | null } | null
+          if (!ref) continue
+          const moved = r.requested_date ? `Rescheduled to ${fmtDate(r.requested_date)}${r.requested_start_time ? ` ${r.requested_start_time.slice(0, 5)}` : ''}` : ''
+          const sub = r.review_notes && /Substitute:/.test(r.review_notes) ? r.review_notes.slice(r.review_notes.indexOf('Substitute:')) : ''
+          const note = [moved, sub, r.reason ? `Reason: ${r.reason}` : ''].filter(Boolean).join(' · ')
+          const base = `${ref.batch_id}|${ref.subject_id ?? ''}`
+          if (r.original_start_time) cancelNotes.set(`${base}|${r.original_start_time.slice(0, 5)}`, note)
+          if (!cancelNotes.has(base)) cancelNotes.set(base, note)
+        }
+      }
+
       const merged: Lecture[] = picks.map(({ kind, p, slot }) => {
         const src = (p ?? slot)!
         const batch  = one((slot ?? p)!.batches as never) as { id: string; name: string; centre_id: string; batch_owner_id: string | null; centres: unknown } | null
         const centre = one(batch?.centres as never) as { name: string } | null
         const subj   = one(src.subjects as never) as { name: string } | null
         const fac    = one((kind === 'planned' ? p!.app_users : (p?.faculty_id ? p.app_users : slot?.app_users ?? p?.app_users)) as never) as { full_name: string } | null
-        const a      = p ? auditMap.get(p.id) : undefined
+        const a      = p && kind !== 'cancelled' ? auditMap.get(p.id) : undefined
         const start  = kind === 'planned' ? p!.start_time : slot!.start_time
+        const wasTopic = kind === 'cancelled' && p?.topic_name && p.topic_name !== 'Class cancelled'
+        const cBase = `${src.batch_id}|${src.subject_id ?? ''}`
         return {
           key:             p ? p.id : `slot:${slot!.id}`,
           planner_id:      p?.id ?? null,
           kind,
+          cancel_note:     kind === 'cancelled' ? (cancelNotes.get(`${cBase}|${(start ?? '').slice(0, 5)}`) ?? cancelNotes.get(cBase) ?? null) : null,
           planned_date:    date,
           start_time:      start,
           duration_minutes: kind === 'planned' ? p!.duration_minutes : mins(slot!.end_time) - mins(slot!.start_time),
@@ -233,15 +259,15 @@ export default function DailyLectureAudit() {
           faculty_name:    fac?.full_name   ?? '—',
           classroom_id:    slot?.classroom_id ?? p?.classroom_id ?? null,
           link_id:         p?.link_id ?? null,
-          chapter:         kind === 'planned' ? p!.chapter : null,
-          topic_name:      kind === 'planned' ? p!.topic_name : null,
+          chapter:         kind === 'planned' || wasTopic ? p!.chapter : null,
+          topic_name:      kind === 'planned' || wasTopic ? p!.topic_name : null,
           audit_id:        a?.id            ?? null,
           lecture_link:    a?.lecture_link  ?? '',
           topic_check:     a?.topic_check   ?? false,
           duration_check:  a?.duration_check ?? false,
           ppt_check:       a?.ppt_check      ?? false,
           remarks:         a?.remarks        ?? '',
-          audit_status:    (a?.audit_status as Lecture['audit_status']) ?? 'pending',
+          audit_status:    kind === 'cancelled' ? 'cancelled' : (a?.audit_status as Lecture['audit_status']) ?? 'pending',
         }
       }).sort((x, y) => (x.start_time ?? '').localeCompare(y.start_time ?? '') || x.batch_name.localeCompare(y.batch_name))
 
@@ -355,10 +381,13 @@ export default function DailyLectureAudit() {
   // Planned lectures first; buffer classes (scheduled, no topic planned) after.
   const filtered = useMemo(() => {
     const list = lectures.filter(l => !filterStatus || l.audit_status === filterStatus)
-    return [...list.filter(l => l.kind === 'planned'), ...list.filter(l => l.kind !== 'planned')]
+    const spare = (l: Lecture) => l.kind === 'buffer' || l.kind === 'unplanned'
+    return [...list.filter(l => l.kind === 'planned'), ...list.filter(spare), ...list.filter(l => l.kind === 'cancelled')]
   }, [lectures, filterStatus])
-  const firstBufferKey = filtered.find(l => l.kind !== 'planned')?.key
-  const bufferCount = filtered.filter(l => l.kind !== 'planned').length
+  const firstBufferKey = filtered.find(l => l.kind === 'buffer' || l.kind === 'unplanned')?.key
+  const bufferCount = filtered.filter(l => l.kind === 'buffer' || l.kind === 'unplanned').length
+  const firstCancelledKey = filtered.find(l => l.kind === 'cancelled')?.key
+  const cancelledCount = filtered.filter(l => l.kind === 'cancelled').length
 
   // Group by date — with single-date load this is just one group, but keeps the structure clean
   const dateGroups = useMemo((): DateGroup[] => {
@@ -382,7 +411,7 @@ export default function DailyLectureAudit() {
     const today = new Date().toISOString().split('T')[0]
     const todayLecs = filtered.filter(l => l.planned_date === today)
     return {
-      todayTotal:   todayLecs.length,
+      todayTotal:   todayLecs.filter(l => l.kind !== 'cancelled').length,
       todayPending: todayLecs.filter(l => l.audit_status === 'pending').length,
       totalPending: filtered.filter(l => l.audit_status === 'pending').length,
       totalAudited: filtered.filter(l => l.audit_status === 'audited').length,
@@ -534,8 +563,9 @@ export default function DailyLectureAudit() {
       pending: 'bg-amber-100 text-amber-800 border-amber-300',
       audited: 'bg-emerald-100 text-emerald-800 border-emerald-300',
       flagged: 'bg-red-100 text-red-800 border-red-300',
+      cancelled: 'bg-neutral-100 text-neutral-600 border-neutral-300',
     }
-    const icon = { pending: '⏳', audited: '✅', flagged: '🚩' }
+    const icon = { pending: '⏳', audited: '✅', flagged: '🚩', cancelled: '✖' }
     return (
       <span className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold rounded-full border ${map[s]}`}>
         {icon[s]} {s.charAt(0).toUpperCase() + s.slice(1)}
@@ -628,6 +658,7 @@ export default function DailyLectureAudit() {
               <option value="pending">⏳ Pending</option>
               <option value="audited">✅ Audited</option>
               <option value="flagged">🚩 Flagged</option>
+              <option value="cancelled">✖ Cancelled</option>
             </select>
           </div>
           <BtnSecondary onClick={() => { setFilterCentre(''); setFilterBatch(''); setFilterOwner(''); setFilterStatus('') }}>
@@ -638,16 +669,17 @@ export default function DailyLectureAudit() {
 
       {/* ── Stats strip ── */}
       {!loading && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
           {(() => {
             const todayPending = filtered.filter(l => l.audit_status === 'pending').length
             const totalPending = todayPending + carryPending
             return [
-              { label: 'Today\'s classes',  value: filtered.length,                                                           color: 'text-neutral-700',  highlight: false },
+              { label: 'Today\'s classes',  value: filtered.length - cancelledCount,                                                           color: 'text-neutral-700',  highlight: false },
               { label: 'Today pending',     value: todayPending,                                                                color: 'text-amber-600',    highlight: false },
               { label: 'Earlier pending',   value: carryPending,                                                                color: carryPending > 0 ? 'text-orange-600' : 'text-neutral-400', highlight: carryPending > 0 },
               { label: 'Total pending',     value: totalPending,                                                                color: totalPending > 0 ? 'text-red-600' : 'text-neutral-400',    highlight: false },
               { label: 'Done today ✓',      value: filtered.filter(l => l.audit_status === 'audited' || l.audit_status === 'flagged').length, color: 'text-emerald-600', highlight: false },
+              { label: 'Cancelled ✖',       value: cancelledCount,                                                              color: cancelledCount > 0 ? 'text-neutral-700' : 'text-neutral-400', highlight: false },
             ].map(stat => (
               <Card key={stat.label} className={`p-4 text-center ${stat.highlight ? 'border-orange-300 bg-orange-50' : ''}`}>
                 <div className={`text-2xl font-bold ${stat.color}`}>{stat.value}</div>
@@ -710,6 +742,34 @@ export default function DailyLectureAudit() {
                       </td>
                     </tr>
                   )}
+                  {lecture.key === firstCancelledKey && (
+                    <tr>
+                      <td colSpan={13} className="px-3 py-2.5 bg-neutral-100 border-y border-neutral-200 text-xs text-neutral-700">
+                        <b>Cancelled classes · {cancelledCount}</b> — these classes were on the timetable for this date but were cancelled or rescheduled (approved request). They are counted here for the record; there is nothing to audit.
+                      </td>
+                    </tr>
+                  )}
+                  {lecture.kind === 'cancelled' ? (
+                  <tr className="bg-neutral-50 text-neutral-500">
+                    <td className={tdCls + ' whitespace-nowrap font-medium line-through'}>
+                      {fmt(lecture.start_time)}
+                      {lecture.duration_minutes && <span className="text-xs ml-1">({lecture.duration_minutes}m)</span>}
+                    </td>
+                    <td className={tdCls + ' whitespace-nowrap font-medium'}>{lecture.batch_name}</td>
+                    <td className={tdCls + ' whitespace-nowrap'}>{lecture.centre_name}</td>
+                    <td className={tdCls + ' whitespace-nowrap'}>{lecture.subject_name}</td>
+                    <td className={tdCls + ' whitespace-nowrap'}>{lecture.faculty_name}</td>
+                    <td className={tdCls + ' min-w-[200px]'}>
+                      <span className="inline-block px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-red-100 text-red-700 border border-red-200">
+                        {lecture.cancel_note?.startsWith('Rescheduled') ? 'Rescheduled' : 'Cancelled'}
+                      </span>
+                      {lecture.topic_name && <div className="text-xs mt-1 line-through">{[lecture.chapter, lecture.topic_name].filter(Boolean).join(' · ')}</div>}
+                    </td>
+                    <td colSpan={5} className={tdCls + ' text-xs'}>{lecture.cancel_note || 'Class cancelled for this date.'}</td>
+                    <td className={tdCls + ' text-center'}>{statusBadge(lecture.audit_status)}</td>
+                    <td className={tdCls + ' text-center text-neutral-300'}>—</td>
+                  </tr>
+                  ) : (
                   <tr className={rowBg + ' hover:bg-neutral-50/60'}>
                     <td className={tdCls + ' whitespace-nowrap font-medium'}>
                       {fmt(lecture.start_time)}
@@ -784,6 +844,7 @@ export default function DailyLectureAudit() {
                       </button>
                     </td>
                   </tr>
+                  )}
                   </Fragment>
                 )
               })}

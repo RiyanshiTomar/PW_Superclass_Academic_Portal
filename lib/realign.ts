@@ -59,6 +59,12 @@ export type RealignResult = {
 const dayOf = (d: string) => new Date(d + 'T12:00:00').getDay()
 const hm = (t: string | null | undefined) => (t ?? '').slice(0, 5)
 
+/** Chapter of a revision class a substitute takes (their subject's syllabus is
+ *  done). It belongs to that exact class: the flow never moves it, and it is
+ *  not a syllabus topic. */
+export const SUB_REVISION_CHAPTER = 'Revision (substitute class)'
+const isSubRevision = (r: { chapter: string | null; is_buffer: boolean }) => !r.is_buffer && r.chapter === SUB_REVISION_CHAPTER
+
 export async function realignBatchPlanner(
   supabase: SupabaseClient,
   batchId: string,
@@ -125,7 +131,8 @@ export async function realignBatchPlanner(
     const future = rows.filter((r) => r.planned_date >= from && !locked(r.planned_date, r.start_time))
 
     // A slot is taken for good by a cancel/reschedule marker or a conducted class at its exact time.
-    const fixed = new Set(future.filter((r) => r.status === 'cancelled' || (!r.is_buffer && r.status === 'conducted')).map((r) => `${r.planned_date}|${hm(r.start_time)}`))
+    // (A substitute's revision class also keeps its slot.)
+    const fixed = new Set(future.filter((r) => r.status === 'cancelled' || (!r.is_buffer && r.status === 'conducted') || isSubRevision(r)).map((r) => `${r.planned_date}|${hm(r.start_time)}`))
 
     // The subject's free class slots, in time order.
     const slots: Slot[] = []
@@ -149,8 +156,8 @@ export async function realignBatchPlanner(
     }
 
     // Topics still to teach, in their order.
-    const missed = rows.filter((r) => r.planned_date < today && !r.is_buffer && r.status !== 'conducted' && r.status !== 'cancelled' && !pastClasses.has(r.id))
-    const upcoming = future.filter((r) => !r.is_buffer && r.status !== 'conducted' && r.status !== 'cancelled')
+    const missed = rows.filter((r) => r.planned_date < today && !r.is_buffer && r.status !== 'conducted' && r.status !== 'cancelled' && !isSubRevision(r) && !pastClasses.has(r.id))
+    const upcoming = future.filter((r) => !r.is_buffer && r.status !== 'conducted' && r.status !== 'cancelled' && !isSubRevision(r))
     const queue = upcoming
 
     const stat: RealignSubject = { subjectId: sid, moved: 0, retimed: 0, unplaced: 0, buffersAdded: 0, buffersRemoved: 0, recovered: 0 }

@@ -5,7 +5,8 @@ import { createClient } from '@/lib/supabase/client'
 import { getAppUser } from '@/lib/auth'
 import { addExtraLecture, preponeChapter, cancelClassAt, moveClassAt, assignSubstituteAt, classInfoAt, substituteOwnSubject } from '@/lib/planners'
 import { rescheduleTest } from '@/lib/tests'
-import { freeFacultyForSlot } from '@/lib/scheduling'
+import { facultyForSlot, type SlotFaculty } from '@/lib/scheduling'
+import { SUB_REVISION_CHAPTER } from '@/lib/realign'
 import { notify } from '@/lib/notifications'
 import { toMinutes } from '@/lib/utils'
 import { Alert, Card, PageHeader } from '@/components/PortalShell'
@@ -83,11 +84,12 @@ export default function RescheduleRequestsPage() {
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null)
   // Cancel-with-substitute review
   const [cancelReview, setCancelReview] = useState<RescheduleRequest | null>(null)
-  const [freeFac, setFreeFac] = useState<{ id: string; full_name: string; teachesSubject: boolean }[]>([])
+  const [freeFac, setFreeFac] = useState<SlotFaculty[]>([])
   const [freeLoading, setFreeLoading] = useState(false)
   const [subBusy, setSubBusy] = useState(false)
-  // Faculty → the subject they teach in the class's batch (for "own subject").
-  const [ownSubject, setOwnSubject] = useState<Map<string, { id: string; name: string }>>(new Map())
+  // Subject → its next topic in this batch (none = syllabus done → revision class).
+  const [nextTopic, setNextTopic] = useState<Map<string, string>>(new Map())
+  const [revisionTopic, setRevisionTopic] = useState('')
 
   useEffect(() => {
     loadRequests()
@@ -216,22 +218,23 @@ export default function RescheduleRequestsPage() {
   // Cancel request → first show who's free for that slot (optional substitute).
   const refOf = (req: RescheduleRequest) => ({ plannerId: req.planner_id ?? null, scheduleId: req.schedule_id ?? null, date: (req.original_date ?? '').slice(0, 10), startTime: req.original_start_time ?? null })
   async function openCancelReview(req: RescheduleRequest) {
-    setCancelReview(req); setFreeFac([]); setFreeLoading(true); setMessage(null)
+    setCancelReview(req); setFreeFac([]); setNextTopic(new Map()); setRevisionTopic(''); setFreeLoading(true); setMessage(null)
     const info = await classInfoAt(supabase, refOf(req))
     // A substitute only makes sense for a class that is still ahead (today or later).
     if (!info || info.cancelled || !info.centreId || !info.startTime || info.date < new Date().toISOString().slice(0, 10)) { setFreeLoading(false); return }
-    const [free, { data: sl }] = await Promise.all([
-      freeFacultyForSlot(supabase, { centreId: info.centreId, subjectId: info.subjectId, date: info.date, startTime: info.startTime, durationMinutes: info.durationMinutes, excludeFacultyId: info.facultyId }),
-      supabase.from('batch_schedules').select('faculty_id, subject_id, subjects(name)').eq('batch_id', info.batchId),
+    const [all, { data: up }] = await Promise.all([
+      facultyForSlot(supabase, { centreId: info.centreId, batchId: info.batchId, subjectId: info.subjectId, date: info.date, startTime: info.startTime, durationMinutes: info.durationMinutes, excludeFacultyId: info.facultyId }),
+      supabase.from('batch_planners').select('subject_id, chapter, topic_name')
+        .eq('batch_id', info.batchId).eq('is_buffer', false).not('status', 'in', '(conducted,cancelled)').gte('planned_date', info.date)
+        .order('planned_date').order('start_time').limit(5000),
     ])
-    const m = new Map<string, { id: string; name: string }>()
-    for (const r of (sl ?? []) as { faculty_id: string | null; subject_id: string | null; subjects: { name: string } | { name: string }[] | null }[]) {
-      if (!r.faculty_id || !r.subject_id || r.subject_id === info.subjectId || m.has(r.faculty_id)) continue
-      const n = Array.isArray(r.subjects) ? r.subjects[0]?.name : r.subjects?.name
-      m.set(r.faculty_id, { id: r.subject_id, name: n ?? 'their subject' })
+    const nt = new Map<string, string>()
+    for (const r of (up ?? []) as { subject_id: string | null; chapter: string | null; topic_name: string | null }[]) {
+      if (!r.subject_id || nt.has(r.subject_id) || r.chapter === SUB_REVISION_CHAPTER) continue
+      nt.set(r.subject_id, [r.chapter, r.topic_name].filter(Boolean).join(' · ') || 'next lecture')
     }
-    setOwnSubject(m)
-    setFreeFac(free); setFreeLoading(false)
+    setNextTopic(nt)
+    setFreeFac(all); setFreeLoading(false)
   }
 
   // Keep the class, just swap in a free substitute faculty (no cancellation).
@@ -258,14 +261,16 @@ export default function RescheduleRequestsPage() {
     const { data: { user } } = await supabase.auth.getUser()
     const appUser = user ? await getAppUser(supabase, user) : null
     if (!appUser) { setSubBusy(false); setMessage({ type: 'error', text: 'Session expired.' }); return }
-    const res = await substituteOwnSubject(supabase, refOf(req), facultyId, subj.id)
+    const res = await substituteOwnSubject(supabase, refOf(req), facultyId, subj.id, revisionTopic)
     if (!res.ok) { setSubBusy(false); setMessage({ type: 'error', text: 'Could not assign substitute: ' + (res.error ?? '') }); return }
-    await supabase.from('reschedule_requests').update({ status: 'approved', reviewed_by: appUser.id, reviewed_at: new Date().toISOString(), review_notes: `${reviewNotes ? reviewNotes + ' · ' : ''}Substitute: ${facultyName} (own subject ${subj.name})` }).eq('id', req.id)
+    await supabase.from('reschedule_requests').update({ status: 'approved', reviewed_by: appUser.id, reviewed_at: new Date().toISOString(), review_notes: `${reviewNotes ? reviewNotes + ' · ' : ''}Substitute: ${facultyName} (own subject ${subj.name}${res.revision ? ' — revision class' : ''})` }).eq('id', req.id)
     const when = `${fmt(req.original_date)}${req.original_start_time ? ` at ${req.original_start_time.slice(0, 5)}` : ''}`
     await notify(supabase, req.requested_by, { type: 'reschedule', title: 'Cancellation handled', body: `Your class on ${when} is cancelled; ${facultyName} takes the slot with ${subj.name}. Your topics moved to your next classes.`, link: isBM(req) ? '/batch-manager/classes' : '/faculty/calendar' })
-    await notify(supabase, facultyId, { type: 'planner', title: 'Extra class for you', body: `You take the class on ${when} — your next ${subj.name} topic${res.topic ? `: ${res.topic}` : ''}.`, link: '/faculty/calendar' })
+    await notify(supabase, facultyId, { type: 'planner', title: 'Extra class for you', body: res.revision ? `You take the class on ${when} — a ${subj.name} revision class: ${res.topic}.` : `You take the class on ${when} — your next ${subj.name} topic${res.topic ? `: ${res.topic}` : ''}.`, link: '/faculty/calendar' })
     setSubBusy(false); setCancelReview(null); setReviewNotes('')
-    setMessage({ type: 'success', text: `Done — ${facultyName} teaches ${subj.name}${res.topic ? ` (“${res.topic}”)` : ''} in this slot; the cancelled subject's topics moved to its next classes.` })
+    setMessage({ type: 'success', text: res.revision
+      ? `Done — ${facultyName} takes this slot with a ${subj.name} revision class (“${res.topic}”). It is in the planner as their lecture and on the calendars; the cancelled subject's topics moved to its next classes.`
+      : `Done — ${facultyName} teaches ${subj.name}${res.topic ? ` (“${res.topic}”)` : ''} in this slot; the cancelled subject's topics moved to its next classes.` })
     loadRequests()
   }
 
@@ -375,27 +380,47 @@ export default function RescheduleRequestsPage() {
               <p className="text-sm text-neutral-500 mt-1">
                 {cancelReview.batch_planners?.batches?.name || 'Batch'} — {cancelReview.batch_planners?.subjects?.name || 'Subject'} · {fmt(cancelReview.original_date)}{cancelReview.original_start_time && ` at ${cancelReview.original_start_time.slice(0, 5)}`}
               </p>
-              <p className="text-xs text-neutral-400 mt-1">Faculty free at this slot (same centre) — assign one to <b>keep the class</b>, or just cancel it.</p>
+              <p className="text-xs text-neutral-400 mt-1">All teachers of this centre and this batch. Free ones can be assigned to <b>keep the slot</b>; busy ones are shown with the reason. Or just cancel it.</p>
             </div>
             <div className="p-4 overflow-y-auto flex-1">
               {freeLoading ? (
                 <p className="text-sm text-neutral-400 text-center py-6">Checking who&apos;s free…</p>
               ) : freeFac.length === 0 ? (
-                <p className="text-sm text-neutral-500 text-center py-6">No faculty are free at this slot in this centre. You can still cancel below.</p>
+                <p className="text-sm text-neutral-500 text-center py-6">No teachers found for this centre / batch. You can still cancel below.</p>
               ) : (
                 <div className="space-y-1.5">
+                  {freeFac.some((f) => f.free && f.batchSubjects.some((s) => !nextTopic.has(s.id))) && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 mb-2">
+                      <label className="block text-[11px] font-semibold text-amber-900 mb-1">Revision class — what will they take? (optional)</label>
+                      <input value={revisionTopic} onChange={(e) => setRevisionTopic(e.target.value)} placeholder="Revision / doubt class"
+                        className="w-full h-8 px-2 border border-amber-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-amber-300" />
+                      <p className="text-[10px] text-amber-800 mt-1">Used when a teacher&apos;s syllabus in this batch is done — the class goes in the planner as their revision lecture.</p>
+                    </div>
+                  )}
                   {freeFac.map((f) => (
-                    <div key={f.id} className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border ${f.teachesSubject ? 'bg-emerald-50/60 border-emerald-200' : 'bg-neutral-50 border-neutral-200'}`}>
+                    <div key={f.id} className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border ${!f.free ? 'bg-neutral-50 border-neutral-200 opacity-70' : f.batchSubjects.length || f.teachesSubject ? 'bg-emerald-50/60 border-emerald-200' : 'bg-white border-neutral-200'}`}>
                       <div className="min-w-0">
                         <div className="text-sm font-medium text-neutral-900 truncate">{f.full_name}</div>
-                        <div className="text-[11px] text-neutral-500">{f.teachesSubject ? 'Teaches this subject · free' : 'Free at this slot'}{ownSubject.get(f.id) ? ` · teaches ${ownSubject.get(f.id)!.name} in this batch` : ''}</div>
+                        <div className="text-[11px] text-neutral-500">
+                          {f.free ? 'Free at this slot' : 'Busy at this time'}
+                          {f.teachesSubject ? ' · teaches this subject' : ''}
+                          {f.batchSubjects.length ? ` · teaches ${f.batchSubjects.map((s) => s.name).join(', ')} in this batch` : ''}
+                        </div>
+                        {!f.free && f.busy && <div className="text-[10px] text-red-600 mt-0.5 line-clamp-2">{f.busy}</div>}
                       </div>
-                      <div className="shrink-0 flex flex-col gap-1">
-                        {ownSubject.get(f.id) && (
-                          <button onClick={() => assignOwnSubject(cancelReview, f.id, f.full_name, ownSubject.get(f.id)!)} disabled={subBusy} title="They teach their own next topic in this slot; the cancelled subject's topics move to its next classes." className="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg">Own subject ({ownSubject.get(f.id)!.name}) — next topic</button>
-                        )}
-                        <button onClick={() => assignSubstitute(cancelReview, f.id, f.full_name)} disabled={subBusy} title="They teach the same topic in place of the original teacher." className="h-8 px-3 bg-violet-600 hover:bg-violet-700 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg">Same topic</button>
-                      </div>
+                      {f.free && (
+                        <div className="shrink-0 flex flex-col gap-1 max-w-[220px]">
+                          {f.batchSubjects.map((s) => {
+                            const nxt = nextTopic.get(s.id)
+                            return nxt ? (
+                              <button key={s.id} onClick={() => assignOwnSubject(cancelReview, f.id, f.full_name, s)} disabled={subBusy} title={`Next topic: ${nxt}. The cancelled subject's topics move to its next classes.`} className="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg truncate">Own subject ({s.name}) — next topic</button>
+                            ) : (
+                              <button key={s.id} onClick={() => assignOwnSubject(cancelReview, f.id, f.full_name, s)} disabled={subBusy} title={`${s.name} syllabus is done in this batch — they take a revision class (recorded in the planner as their lecture).`} className="h-8 px-3 bg-amber-500 hover:bg-amber-600 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg truncate">Own subject ({s.name}) — revision class</button>
+                            )
+                          })}
+                          <button onClick={() => assignSubstitute(cancelReview, f.id, f.full_name)} disabled={subBusy} title="They teach the same topic in place of the original teacher." className="h-8 px-3 bg-violet-600 hover:bg-violet-700 disabled:bg-neutral-300 text-white text-xs font-semibold rounded-lg">Same topic</button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

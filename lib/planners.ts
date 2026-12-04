@@ -3,7 +3,7 @@ import { addDaysToDate, daysBetween, toMinutes } from '@/lib/utils'
 import { isDateInRange } from '@/lib/validation'
 import { notifyUsers } from '@/lib/notifications'
 import { resolveTestConflicts, shiftSubjectForward, validateTestSlot } from '@/lib/tests'
-import { realignBatchPlanner } from '@/lib/realign'
+import { realignBatchPlanner, SUB_REVISION_CHAPTER } from '@/lib/realign'
 import { classIdsFromRows } from '@/lib/audit-match'
 import { WEEKLY_SLOT_COLS as WEEKLY_COLS_FOR_FLOW } from '@/lib/utils'
 import { fetchAll } from '@/lib/supabase/fetch-all'
@@ -1086,7 +1086,8 @@ export async function arrangeBySyllabus(supabase: SupabaseClient, batchId: strin
     supabase.from('chapters').select('name, sequence_no').eq('subject_id', subjectId),
   ])
   if (error) return { ok: false, error: error.message, changed: 0 }
-  const list = (lecs ?? []) as { id: string; chapter: string | null; planned_date: string; start_time: string | null }[]
+  // A substitute's revision class stays on its own class.
+  const list = ((lecs ?? []) as { id: string; chapter: string | null; planned_date: string; start_time: string | null }[]).filter((l) => l.chapter !== SUB_REVISION_CHAPTER)
   if (list.length < 2) return { ok: true, changed: 0 }
   const seq = new Map(((chaps ?? []) as { name: string; sequence_no: number | null }[]).map((c) => [normName(c.name), c.sequence_no ?? 9999]))
   const firstSeen = new Map<string, number>()
@@ -1157,7 +1158,7 @@ export async function decidePastLectures(supabase: SupabaseClient, batchId: stri
  *  move to the next class of that subject), the substitute's next lecture moves
  *  into this slot (a one-day timetable slot), and the planner re-flows — so
  *  both subjects stay in order with no gap. */
-export async function substituteOwnSubject(supabase: SupabaseClient, ref: ClassRef, facultyId: string, subjectId: string): Promise<{ ok: boolean; error?: string; topic?: string }> {
+export async function substituteOwnSubject(supabase: SupabaseClient, ref: ClassRef, facultyId: string, subjectId: string, revisionTopic?: string): Promise<{ ok: boolean; error?: string; topic?: string; revision?: boolean }> {
   const f = await findClass(supabase, ref)
   if (f.error) return { ok: false, error: f.error }
   if (f.cancelled) return { ok: false, error: 'This class is already cancelled.' }
@@ -1173,7 +1174,6 @@ export async function substituteOwnSubject(supabase: SupabaseClient, ref: ClassR
     .eq('batch_id', batchId).eq('subject_id', subjectId).eq('is_buffer', false)
     .not('status', 'in', '(conducted,cancelled)').gte('planned_date', ref.date).order('planned_date').order('start_time').order('id').limit(1)
   const next = (nextRows ?? [])[0] as { id: string; topic_name: string | null; chapter: string | null } | undefined
-  if (!next) return { ok: false, error: 'This teacher has no topic left to teach in their subject for this batch — use “Same topic” instead.' }
 
   // 1. The original class doesn't happen (its topics flow to the next class).
   const c = await cancelClassAt(supabase, ref)
@@ -1181,6 +1181,22 @@ export async function substituteOwnSubject(supabase: SupabaseClient, ref: ClassR
   // 2. A one-day class of the substitute's subject in this slot.
   const slotErr = await addOneDaySlot(supabase, { batchId, subjectId, facultyId, classroomId, date: ref.date, startTime, durationMinutes: duration })
   if (slotErr) return { ok: false, error: `Class cancelled, but the substitute slot failed: ${slotErr}` }
+  if (!next) {
+    // 3'. Their syllabus is done → a revision class, recorded in the planner as
+    //     their lecture in this batch (it stays on this class; nothing else moves).
+    const topic = (revisionTopic ?? '').trim() || 'Revision / doubt class'
+    const { data: link } = await supabase.from('batch_planner_links').select('id').eq('batch_id', batchId).limit(1).maybeSingle<{ id: string }>()
+    const row = {
+      batch_id: batchId, link_id: link?.id ?? null, subject_id: subjectId, faculty_id: facultyId, classroom_id: classroomId,
+      planned_date: ref.date, start_time: startTime, duration_minutes: duration,
+      chapter: SUB_REVISION_CHAPTER, topic_name: topic, is_buffer: false, status: 'planned', stage: 'Confirmed',
+    }
+    let { error } = await supabase.from('batch_planners').insert({ ...row, substitute_for: f.row?.faculty_id ?? f.slot?.faculty_id ?? null })
+    if (error && /substitute_for/.test(error.message)) ({ error } = await supabase.from('batch_planners').insert(row))
+    if (error) return { ok: false, error: `Class cancelled, but the revision class could not be added: ${error.message}` }
+    await realignBatchPlanner(supabase, batchId)
+    return { ok: true, topic, revision: true }
+  }
   // 3. Their next topic moves in.
   const { error } = await supabase.from('batch_planners').update({
     planned_date: ref.date, start_time: startTime, duration_minutes: duration, classroom_id: classroomId, faculty_id: facultyId,

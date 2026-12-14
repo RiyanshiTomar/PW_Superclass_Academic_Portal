@@ -6,6 +6,7 @@ import { Alert, BtnPrimary, BtnSecondary, Card, PageHeader } from '@/components/
 import { fetchAll } from '@/lib/supabase/fetch-all'
 import { toMinutes, weeklySlotActiveOn } from '@/lib/utils'
 import { matchClasses } from '@/lib/audit-match'
+import { substitutesBetween, subKey } from '@/lib/substitutes'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -20,6 +21,7 @@ type AuditRow = {
   subject_name: string
   faculty_id: string | null
   faculty_name: string
+  substitute_note: string | null   // "Substitute in place of X" when a substitute took the class
   chapter: string | null
   topic_name: string | null
   start_time: string | null
@@ -73,7 +75,7 @@ function statusBadge(s: AuditRow['audit_status']) {
 
 function toCSV(rows: AuditRow[]): string {
   const headers = [
-    'Date', 'Time', 'Batch', 'Centre', 'Subject', 'Faculty',
+    'Date', 'Time', 'Batch', 'Centre', 'Subject', 'Faculty', 'Substitute',
     'Chapter', 'Topic', 'Batch Owner',
     'Lecture Link', 'Topic Check', 'Duration Check', 'PPT Check',
     'Remarks', 'Audit Status', 'Audited By', 'Audited At',
@@ -89,7 +91,7 @@ function toCSV(rows: AuditRow[]): string {
     headers.join(','),
     ...rows.map(r => [
       r.planned_date, fmt(r.start_time), r.batch_name, r.centre_name,
-      r.subject_name, r.faculty_name, r.chapter ?? '', r.topic_name ?? '',
+      r.subject_name, r.faculty_name, r.substitute_note ?? '', r.chapter ?? '', r.topic_name ?? '',
       r.owner_name ?? 'Unassigned',
       r.lecture_link ?? '', r.topic_check ? 'Yes' : 'No',
       r.duration_check ? 'Yes' : 'No', r.ppt_check ? 'Yes' : 'No',
@@ -114,7 +116,7 @@ type PlannerAuditRow = {
   id: string; faculty_id: string | null; planned_date: string; start_time: string | null; duration_minutes: number; chapter: string; topic_name: string
   batch_id: string; subject_id: string | null; is_buffer: boolean; status: string
   batches: unknown; subjects: unknown; app_users: unknown; lecture_audits: unknown
-  cancelled?: boolean; cancel_note?: string | null
+  cancelled?: boolean; cancel_note?: string | null; substitute_for?: string | null
 }
 type SlotAuditRow = { id: string; batch_id: string; subject_id: string | null; faculty_id: string | null; day_of_week: number; start_time: string; end_time: string; effective_from: string | null; effective_to: string | null; batches: unknown; subjects: unknown; app_users: unknown }
 
@@ -151,7 +153,7 @@ export default function AuditReportPage() {
       .from('batch_planners')
       .select(`
         id, faculty_id, planned_date, start_time, duration_minutes, chapter, topic_name,
-        batch_id, subject_id, is_buffer, status,
+        batch_id, subject_id, is_buffer, status, substitute_for,
         batches(id, name, batch_owner_id, centre_id, centres(id, name),
           app_users!batches_batch_owner_id_fkey(id, full_name)),
         subjects(name),
@@ -183,6 +185,15 @@ export default function AuditReportPage() {
       .select('reason, review_notes, original_date, original_start_time, requested_date, requested_start_time, batch_schedules(batch_id, subject_id), batch_planners(batch_id, subject_id)')
       .eq('status', 'approved').gte('original_date', filterFrom).lte('original_date', filterTo)
       .order('id').range(from, to) as unknown as PromiseLike<{ data: Req[] | null; error: { message: string } | null }>)
+    // Substitute classes (batch + date + time) and original teachers' names.
+    const subs = await substitutesBetween(supabase, filterFrom, filterTo)
+    const origIds = Array.from(new Set(pRes.data.map((p) => p.substitute_for).filter((x): x is string => !!x)))
+    const origName = new Map<string, string>()
+    for (let i = 0; i < origIds.length; i += 150) {
+      const { data: us } = await supabase.from('app_users').select('id, full_name').in('id', origIds.slice(i, i + 150))
+      for (const u of (us ?? []) as { id: string; full_name: string }[]) origName.set(u.id, u.full_name)
+    }
+
     const cancelNotes = new Map<string, string>()
     for (const r of reqs) {
       const ref = (one(r.batch_schedules as never) ?? one(r.batch_planners as never)) as { batch_id: string; subject_id: string | null } | null
@@ -252,6 +263,13 @@ export default function AuditReportPage() {
         audit_status: string; audited_at: string | null; app_users: unknown
       } | null
       const auditor = one(audit?.app_users as never) as { full_name: string } | null
+      // Who took the class: an approved substitute wins over the planner row.
+      const facName = fac?.full_name ?? '—'
+      const rs = p.cancelled ? undefined : subs.get(subKey(p.batch_id, p.planned_date, p.start_time))
+      const subName = rs?.name ?? (!p.cancelled && p.substitute_for ? facName : null)
+      const inPlace = rs ? (rs.inPlaceOf ?? (facName !== rs.name && facName !== '—' ? facName : (p.substitute_for ? origName.get(p.substitute_for) ?? null : null)))
+        : (p.substitute_for ? origName.get(p.substitute_for) ?? null : null)
+      const substituteNote = subName ? `Substitute${inPlace ? ` in place of ${inPlace}` : ''}${rs?.revision ? ' (revision class)' : rs?.ownSubject ? ` (own subject ${rs.ownSubject})` : ''}` : null
 
       return {
         planner_id:       p.id,
@@ -261,7 +279,8 @@ export default function AuditReportPage() {
         centre_name:      centre?.name     ?? '—',
         subject_name:     subj?.name       ?? '—',
         faculty_id:       p.faculty_id     ?? null,
-        faculty_name:     fac?.full_name   ?? '—',
+        faculty_name:     subName ?? facName,
+        substitute_note:  substituteNote,
         chapter:          p.chapter,
         topic_name:       p.topic_name,
         start_time:       p.start_time,
@@ -587,7 +606,10 @@ export default function AuditReportPage() {
                   <td className={tdCls + ' font-medium'}>{r.batch_name}</td>
                   <td className={tdCls + ' text-neutral-500'}>{r.centre_name}</td>
                   <td className={tdCls}>{r.subject_name}</td>
-                  <td className={tdCls + ' text-neutral-600'}>{r.faculty_name}</td>
+                  <td className={tdCls + ' text-neutral-600'}>
+                    {r.faculty_name}
+                    {r.substitute_note && <div className="text-[11px] text-violet-700 font-medium">{r.substitute_note}</div>}
+                  </td>
                   <td className={tdCls + ' max-w-[200px]'}>
                     {r.chapter && <div className="text-xs text-neutral-500 truncate">{r.chapter}</div>}
                     <div className="font-medium truncate">{r.topic_name || <span className="text-neutral-300 italic">Not set</span>}</div>

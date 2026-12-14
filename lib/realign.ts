@@ -160,6 +160,11 @@ export async function realignBatchPlanner(
     const upcoming = future.filter((r) => !r.is_buffer && r.status !== 'conducted' && r.status !== 'cancelled' && !isSubRevision(r))
     const queue = upcoming
 
+    // A substitute belongs to the CLASS (date + time), not to the topic: whichever
+    // topic ends up in that class is taught by the substitute.
+    const subAt = new Map<string, { fac: string; orig: string | null }>()
+    for (const r of future) if (r.faculty_id && r.substitute_for && r.status !== 'cancelled') subAt.set(`${r.planned_date}|${hm(r.start_time)}`, { fac: r.faculty_id, orig: r.substitute_for })
+
     const stat: RealignSubject = { subjectId: sid, moved: 0, retimed: 0, unplaced: 0, buffersAdded: 0, buffersRemoved: 0, recovered: 0 }
     out.pastNotHeld += missed.length
     const lastDay = slots.length && slots[slots.length - 1].date > batch.end_date ? slots[slots.length - 1].date : batch.end_date
@@ -176,18 +181,22 @@ export async function realignBatchPlanner(
       }
       const dur = toMinutes(sl.end) - toMinutes(sl.start)
       const sameClass = r.planned_date === sl.date && hm(r.start_time) === sl.start
-      const keepSub = sameClass && !!r.faculty_id && (!!r.substitute_for || substituted.has(r.id))
+      const sub = subAt.get(`${sl.date}|${sl.start}`)
+      const keepSub = !sub && sameClass && !!r.faculty_id && (!!r.substitute_for || substituted.has(r.id))
       const patch: Record<string, unknown> = {}
       if (r.planned_date !== sl.date) patch.planned_date = sl.date
       if (hm(r.start_time) !== sl.start) patch.start_time = sl.start
       if (r.duration_minutes !== dur) patch.duration_minutes = dur
       if (r.classroom_id !== sl.seg.classroom_id) patch.classroom_id = sl.seg.classroom_id
-      if (!keepSub && sl.seg.faculty_id && r.faculty_id !== sl.seg.faculty_id) patch.faculty_id = sl.seg.faculty_id
-      if (!sameClass) {
-        // A test shift / substitute belonged to the old class, not the new one.
-        if (r.shifted_for_test_id) { patch.shifted_for_test_id = null; patch.shifted_from_date = null }
-        if (r.substitute_for) patch.substitute_for = null
+      if (sub) {
+        if (r.faculty_id !== sub.fac) patch.faculty_id = sub.fac
+        if ((r.substitute_for ?? null) !== sub.orig) patch.substitute_for = sub.orig
+      } else {
+        if (!keepSub && sl.seg.faculty_id && r.faculty_id !== sl.seg.faculty_id) patch.faculty_id = sl.seg.faculty_id
+        if (!sameClass && r.substitute_for) patch.substitute_for = null
       }
+      // A test shift belonged to the old class, not the new one.
+      if (!sameClass && r.shifted_for_test_id) { patch.shifted_for_test_id = null; patch.shifted_from_date = null }
       if (!Object.keys(patch).length) return
       updates.push({ id: r.id, patch })
       if (patch.planned_date) {
@@ -211,7 +220,9 @@ export async function realignBatchPlanner(
         if (hm(b.start_time) !== sl.start) patch.start_time = sl.start
         if (b.duration_minutes !== dur) patch.duration_minutes = dur
         if (b.classroom_id !== sl.seg.classroom_id) patch.classroom_id = sl.seg.classroom_id
-        if (sl.seg.faculty_id && b.faculty_id !== sl.seg.faculty_id) patch.faculty_id = sl.seg.faculty_id
+        const sub = subAt.get(`${sl.date}|${sl.start}`)
+        const fac = sub?.fac ?? sl.seg.faculty_id
+        if (fac && b.faculty_id !== fac) patch.faculty_id = fac
         if (Object.keys(patch).length) updates.push({ id: b.id, patch })
       } else if (link && (sl.seg.faculty_id ?? facultyId)) {
         inserts.push({

@@ -7,6 +7,8 @@ import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all'
 import { toMinutes, weeklySlotActiveOn } from '@/lib/utils'
 import { matchClasses, classLectureIds } from '@/lib/audit-match'
 import { consumeTaughtTopic } from '@/lib/planners'
+import { substitutesBetween, subKey, type SubstituteInfo } from '@/lib/substitutes'
+import DailyTestAudit from '@/components/central/DailyTestAudit'
 import { Alert, BtnPrimary, BtnSecondary, Card, PageHeader } from '@/components/PortalShell'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -31,6 +33,7 @@ type Lecture = {
   subject_name: string
   faculty_id: string | null
   faculty_name: string
+  sub: SubstituteInfo | null   // a substitute took this class (in place of …)
   classroom_id: string | null
   link_id: string | null
   chapter: string | null
@@ -49,6 +52,7 @@ type PlannerRow = {
   id: string; planned_date: string; start_time: string | null; duration_minutes: number; is_buffer: boolean; status: string
   chapter: string | null; topic_name: string | null; batch_id: string; subject_id: string | null; faculty_id: string | null
   classroom_id: string | null; link_id: string | null; batches: unknown; subjects: unknown; app_users: unknown
+  substitute_for?: string | null
 }
 type SlotRow = {
   id: string; batch_id: string; subject_id: string | null; faculty_id: string | null; classroom_id: string | null
@@ -95,6 +99,7 @@ export default function DailyLectureAudit() {
   const [batches,   setBatches]   = useState<Batch[]>([])
   const [owners,    setOwners]    = useState<{ id: string; full_name: string }[]>([])
   const [carryPending, setCarryPending] = useState(0) // pending from before today
+  const [scopeIds, setScopeIds] = useState<string[] | null>(null) // batches in view (null = all) — for the tests section
 
   const [loading,   setLoading]   = useState(true)
   const [saving,    setSaving]    = useState('')
@@ -158,7 +163,7 @@ export default function DailyLectureAudit() {
     const dow = new Date(date + 'T12:00:00').getDay()
     const plannerCols = `
         id, planned_date, start_time, duration_minutes, is_buffer, status,
-        chapter, topic_name, batch_id, subject_id, faculty_id, classroom_id, link_id,
+        chapter, topic_name, batch_id, subject_id, faculty_id, classroom_id, link_id, substitute_for,
         batches(id, name, centre_id, batch_owner_id, centres(id, name)),
         subjects(id, name),
         app_users!batch_planners_faculty_id_fkey(id, full_name)
@@ -170,6 +175,7 @@ export default function DailyLectureAudit() {
         app_users(id, full_name)
       `
     const scoped = batchIdsToQuery && batchIdsToQuery.length > 0 ? batchIdsToQuery : null
+    setScopeIds(batchIdsToQuery)
     if (batchIdsToQuery && batchIdsToQuery.length === 0) {
       // A filter that matches no batch → nothing to audit.
       setLectures([]); setEdits({}); setCarryPending(0); setLoading(false)
@@ -211,6 +217,15 @@ export default function DailyLectureAudit() {
       const auditMap = new Map<string, AuditRow>()
       for (const a of audits) auditMap.set(a.batch_planner_id, a)
 
+      // Substitute classes (by batch + date + time), and the original teachers' names.
+      const subs = await substitutesBetween(supabase, date, date)
+      const origIds = Array.from(new Set(picks.map((x) => x.p?.substitute_for).filter((x): x is string => !!x)))
+      const origName = new Map<string, string>()
+      if (origIds.length) {
+        const { data: us } = await supabase.from('app_users').select('id, full_name').in('id', origIds)
+        for (const u of (us ?? []) as { id: string; full_name: string }[]) origName.set(u.id, u.full_name)
+      }
+
       // Why a class was cancelled: the approved request for that class.
       const cancelNotes = new Map<string, string>()
       if (picks.some((x) => x.kind === 'cancelled')) {
@@ -241,6 +256,15 @@ export default function DailyLectureAudit() {
         const start  = kind === 'planned' ? p!.start_time : slot!.start_time
         const wasTopic = kind === 'cancelled' && p?.topic_name && p.topic_name !== 'Class cancelled'
         const cBase = `${src.batch_id}|${src.subject_id ?? ''}`
+        // Who took the class: an approved substitute wins (the planner row may
+        // still name the original teacher if its topic moved since).
+        const facName = fac?.full_name ?? '—'
+        const reqSub = kind !== 'cancelled' ? subs.get(subKey(src.batch_id, date, start)) : undefined
+        const sub: SubstituteInfo | null = reqSub
+          ? { ...reqSub, inPlaceOf: reqSub.inPlaceOf ?? (facName !== reqSub.name && facName !== '—' ? facName : (p?.substitute_for ? origName.get(p.substitute_for) ?? null : null)) }
+          : kind !== 'cancelled' && p?.substitute_for
+            ? { name: facName, inPlaceOf: origName.get(p.substitute_for) ?? null, ownSubject: null, revision: false }
+            : null
         return {
           key:             p ? p.id : `slot:${slot!.id}`,
           planner_id:      p?.id ?? null,
@@ -256,7 +280,8 @@ export default function DailyLectureAudit() {
           subject_id:      src.subject_id,
           subject_name:    subj?.name       ?? '—',
           faculty_id:      kind === 'planned' ? p!.faculty_id : (p?.faculty_id ?? slot?.faculty_id ?? null),
-          faculty_name:    fac?.full_name   ?? '—',
+          faculty_name:    sub ? sub.name : facName,
+          sub,
           classroom_id:    slot?.classroom_id ?? p?.classroom_id ?? null,
           link_id:         p?.link_id ?? null,
           chapter:         kind === 'planned' || wasTopic ? p!.chapter : null,
@@ -582,7 +607,7 @@ export default function DailyLectureAudit() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Daily Lecture Audit"
+        title="Daily Audit — Lectures & Tests"
         description="One day at a time. Verify each class, add the lecture link, and mark checks."
       />
 
@@ -778,7 +803,16 @@ export default function DailyLectureAudit() {
                     <td className={tdCls + ' whitespace-nowrap font-medium'}>{lecture.batch_name}</td>
                     <td className={tdCls + ' whitespace-nowrap text-neutral-500'}>{lecture.centre_name}</td>
                     <td className={tdCls + ' whitespace-nowrap'}>{lecture.subject_name}</td>
-                    <td className={tdCls + ' whitespace-nowrap text-neutral-600'}>{lecture.faculty_name}</td>
+                    <td className={tdCls + ' whitespace-nowrap text-neutral-600'}>
+                      {lecture.faculty_name}
+                      {lecture.sub && (
+                        <div className="mt-0.5">
+                          <span className="inline-block px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-violet-100 text-violet-800 border border-violet-200">Substitute</span>
+                          {lecture.sub.inPlaceOf && <span className="text-[11px] text-neutral-500 ml-1">in place of {lecture.sub.inPlaceOf}</span>}
+                          {lecture.sub.revision && <span className="text-[11px] text-amber-700 ml-1">· revision class</span>}
+                        </div>
+                      )}
+                    </td>
                     <td className={tdCls + ' min-w-[200px]'}>
                       {lecture.kind === 'planned' ? (
                         <>
@@ -851,6 +885,11 @@ export default function DailyLectureAudit() {
             </tbody>
           </table>
         </Card>
+      )}
+
+      {/* ── Tests of the same date ── */}
+      {!loading && (
+        <DailyTestAudit date={selectedDate} batchIds={scopeIds} appUserId={appUserId} filterStatus={filterStatus} />
       )}
     </div>
   )

@@ -610,7 +610,7 @@ export default function TestScheduler({ scope = 'central' }: { scope?: Scope }) 
       const secondaryIds = activeBatchIds.slice(1)
       if (!testPriority) {
         for (const bid of secondaryIds) {
-          const clash = await validateTestSlot(supabase, { batchId: bid, facultyId: null, classroomId: null, date: testDate, startTime, durationMinutes: dur, ignoreTestId: editingId ?? undefined })
+          const clash = await validateTestSlot(supabase, { batchId: bid, facultyId: null, classroomId: classroomId || null, date: testDate, startTime, durationMinutes: dur, ignoreTestId: editingId ?? undefined })
           if (clash) {
             const bn = batches.find((b) => b.id === bid)?.name ?? 'another selected batch'
             setCanShift(/class|planned lecture/i.test(clash))

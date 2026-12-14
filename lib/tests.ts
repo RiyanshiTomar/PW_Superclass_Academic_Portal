@@ -53,14 +53,14 @@ async function batchTestsOn(
   batchId: string,
   date: string,
   ignoreTestId?: string
-): Promise<{ id: string; name: string; start_time: string; duration_minutes: number }[]> {
+): Promise<{ id: string; name: string; start_time: string; duration_minutes: number; classroom_id: string | null }[]> {
   const { data: maps } = await supabase.from('test_batch_mappings').select('test_id').eq('batch_id', batchId)
   const mapped = (maps ?? []).map((r) => r.test_id as string)
-  let q = supabase.from('test_schedules').select('id, name, start_time, duration_minutes').eq('test_date', date).neq('stage', 'Cancelled')
+  let q = supabase.from('test_schedules').select('id, name, start_time, duration_minutes, classroom_id').eq('test_date', date).neq('stage', 'Cancelled')
   q = mapped.length ? q.or(`batch_id.eq.${batchId},id.in.(${mapped.join(',')})`) : q.eq('batch_id', batchId)
   if (ignoreTestId) q = q.neq('id', ignoreTestId)
   const { data } = await q
-  return ((data ?? []) as { id: string; name: string; start_time: string; duration_minutes: number }[]).filter((r) => !!r.start_time)
+  return ((data ?? []) as { id: string; name: string; start_time: string; duration_minutes: number; classroom_id: string | null }[]).filter((r) => !!r.start_time)
 }
 
 // --- Chapter completion ---------------------------------------------------
@@ -333,7 +333,7 @@ export async function validateTestSlot(supabase: SupabaseClient, slot: TestSlot,
     return null
   }
   const testClash = async (col: string, val: string, label: string) => {
-    let rows: { id: string; name: string; start_time: string; duration_minutes: number }[]
+    let rows: { id: string; name: string; start_time: string; duration_minutes: number; classroom_id?: string | null }[]
     if (col === 'batch_id') {
       rows = await batchTestsOn(supabase, val, slot.date, slot.ignoreTestId)
     } else {
@@ -345,10 +345,14 @@ export async function validateTestSlot(supabase: SupabaseClient, slot: TestSlot,
     for (const r of rows) {
       const rs = toMinutes(r.start_time.slice(0, 5))
       const sameSitting = col !== 'batch_id' && !!slot.name && r.name.trim().toLowerCase() === slot.name.trim().toLowerCase() && r.start_time.slice(0, 5) === slot.startTime.slice(0, 5)
-      if (!sameSitting && overlaps(s, e, rs, rs + r.duration_minutes)) {
+      // A batch split across two halls can sit two papers at once (e.g. BST in
+      // one hall, Economics in another). Same hall — or a hall not known — clashes.
+      const otherHall = col === 'batch_id' && !!slot.classroomId && !!r.classroom_id && r.classroom_id !== slot.classroomId
+      if (!sameSitting && !otherHall && overlaps(s, e, rs, rs + r.duration_minutes)) {
         const clashTime = r.start_time.slice(0, 5)
         const clashEnd = hhmm(rs + r.duration_minutes)
-        return `${label} — "${r.name}" is at ${clashTime}–${clashEnd} (${r.duration_minutes}m)`
+        const hallNote = col === 'batch_id' ? (r.classroom_id && r.classroom_id === slot.classroomId ? ' in the same hall — pick another hall to run both papers at once' : !slot.classroomId ? ' — pick a hall (a different hall lets both papers run at once)' : '') : ''
+        return `${label} — "${r.name}" is at ${clashTime}–${clashEnd} (${r.duration_minutes}m)${hallNote}`
       }
     }
     return null

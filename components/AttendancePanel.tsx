@@ -145,7 +145,8 @@ export default function AttendancePanel({ scope = 'central' }: { scope?: Scope }
     setLoadingBatch(true)
     const since = iso(new Date(todayNoon().getTime() - 95 * 86400000))
     const { data: studs } = await activeBatchStudents(supabase, portalBatchId)
-    const roster = studs.map((s) => ({ regno: s.regno as string, name: (s.student_name as string) ?? '' }))
+    // A student merged in from another batch is shown as "Name (from <batch>)".
+    const roster = studs.map((s) => ({ regno: s.regno as string, name: `${(s.student_name as string) ?? ''}${s.from_batch ? ` (from ${s.from_batch})` : ''}` }))
     setRoster(roster)
     const regnos = roster.map((r) => r.regno)
     const [attRes, schRes, planRes] = await Promise.all([

@@ -1375,10 +1375,11 @@ export default function BatchScheduler({ scope = 'central' }: { scope?: 'central
                   {sv && ab && sv.program_id !== ab.program_id && <div className="text-amber-700 font-semibold">⚠ Different programs — {ab.name} students will follow {sv.name}&apos;s syllabus.</div>}
                   {mergePlan?.error ? <div className="text-red-700 font-semibold">{mergePlan.error}</div> : !p ? <div>Checking…</div> : (
                     <>
-                      <div><b>{p.students}</b> student(s) move into <b>{sv?.name}</b>.</div>
-                      <div>{ab?.name}: weekly classes stop the day before the merge date ({p.schedulesEnded + p.schedulesRemoved} schedule row(s)); <b>{p.lecturesRemoved}</b> planned lecture(s) from that date removed{p.lecturesKept ? `, ${p.lecturesKept} already conducted kept` : ''}.</div>
-                      <div>Tests from that date: <b>{p.testsRemoved}</b> removed{p.testsDetached ? `, ${p.testsDetached} shared test(s) just drop this batch` : ''}{p.testsKeptWithMarks ? `, ${p.testsKeptWithMarks} with marks kept` : ''}.</div>
-                      <div>Earlier tests: <b>{p.pastTestsShared}</b> also show in {sv?.name}&apos;s results, so old marks stay visible.</div>
+                      <div className="font-semibold text-emerald-800">Nothing is deleted — every old record stays.</div>
+                      <div><b>{p.students}</b> student(s) move into <b>{sv?.name}</b>; each one shows &ldquo;from {ab?.name}&rdquo; in marks, results and attendance.</div>
+                      <div>From the merge date {sv?.name}&apos;s classes and tests run for everyone. {ab?.name}&apos;s weekly classes stop the day before ({p.schedulesEnded + p.schedulesRemoved} schedule row(s)); its <b>{p.lecturesRemoved}</b> planned lecture(s) from that date stay on record but no longer run{p.lecturesKept ? ` (${p.lecturesKept} conducted kept)` : ''}.</div>
+                      <div>{ab?.name}&apos;s tests from that date: <b>{p.testsRemoved}</b> marked Cancelled (kept, reason &ldquo;batch merged&rdquo;){p.testsDetached ? `, ${p.testsDetached} shared test(s) just drop this batch` : ''}{p.testsKeptWithMarks ? `, ${p.testsKeptWithMarks} with marks kept` : ''}.</div>
+                      <div>Earlier tests: <b>{p.pastTestsShared}</b> also show in {sv?.name}&apos;s Marks Entry and Results — old marks stay visible and can still be edited.</div>
                     </>
                   )}
                 </div>

@@ -7,6 +7,8 @@ import { getAppUser, getUserCentreIds, type AppUser } from '@/lib/auth'
 import { fetchRoster, fetchResults, saveMarks, setTestMarksConfig, summarize, type ResultRow, type MarkEntry, type RosterStudent } from '@/lib/results'
 import { parseCSVWithHeaders } from '@/lib/utils'
 import { Alert, BtnPrimary, BtnSecondary, Card, PageHeader } from '@/components/PortalShell'
+import OriginBadge from '@/components/OriginBadge'
+import { mergedInto } from '@/lib/students'
 
 type Scope = 'central' | 'admin' | 'branch' | 'batch-manager'
 type Batch = { id: string; name: string; centre_id: string; batch_manager_id: string | null }
@@ -31,7 +33,9 @@ export default function MarksEntry({ scope = 'central' }: { scope?: Scope }) {
   const [loading, setLoading] = useState(true)
   const [msg, setMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null)
 
+  const [centreId, setCentreId] = useState('')
   const [batchId, setBatchId] = useState('')
+  const [hasMergedIn, setHasMergedIn] = useState(false)
   const [test, setTest] = useState<TestRow | null>(null)
   const [results, setResults] = useState<ResultRow[]>([])
   const [roster, setRoster] = useState<RosterStudent[]>([])
@@ -85,6 +89,14 @@ export default function MarksEntry({ scope = 'central' }: { scope?: Scope }) {
     if (scope === 'batch-manager' && appUser) return batches.filter((b) => b.batch_manager_id === appUser.id)
     return batches.filter((b) => allowedCentreIds.has(b.centre_id)) // branch
   }, [batches, isPrivileged, scope, appUser, allowedCentreIds])
+  const centreChoices = useMemo(() => centres.filter((c) => visibleBatches.some((b) => b.centre_id === c.id)), [centres, visibleBatches])
+  const pickBatches = useMemo(() => (centreId ? visibleBatches.filter((b) => b.centre_id === centreId) : visibleBatches), [visibleBatches, centreId])
+  const originOf = useMemo(() => new Map(roster.map((s) => [s.regno, s])), [roster])
+  useEffect(() => {
+    if (!batchId) { setHasMergedIn(false); return }
+    mergedInto(supabase, batchId).then((l) => setHasMergedIn(l.length > 0))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batchId])
 
   // Only offer the test type this role can enter (objective for BM, subjective for branch).
   const batchTests = useMemo(() => {
@@ -267,11 +279,20 @@ export default function MarksEntry({ scope = 'central' }: { scope?: Scope }) {
       {msg && <Alert type={msg.type === 'info' ? 'info' : msg.type}>{msg.text}</Alert>}
 
       <div className="flex flex-wrap items-end gap-3 mb-6">
+        {centreChoices.length > 1 && (
+          <div>
+            <label className="block text-xs font-semibold text-neutral-500 uppercase tracking-wider mb-1">Centre</label>
+            <select value={centreId} onChange={(e) => { setCentreId(e.target.value); setBatchId(''); selectTest(null) }} className="h-11 min-w-[200px] px-3 bg-white border border-neutral-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-500" disabled={loading}>
+              <option value="">All centres</option>
+              {centreChoices.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+        )}
         <div>
           <label className="block text-xs font-semibold text-neutral-500 uppercase tracking-wider mb-1">Batch</label>
           <select value={batchId} onChange={(e) => { setBatchId(e.target.value); selectTest(null) }} className="h-11 min-w-[240px] px-3 bg-white border border-neutral-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-500" disabled={loading}>
             <option value="">{loading ? 'Loading…' : 'Select a batch'}</option>
-            {visibleBatches.map((b) => <option key={b.id} value={b.id}>{b.name}{isPrivileged ? ` — ${centreName(b.centre_id)}` : ''}</option>)}
+            {pickBatches.map((b) => <option key={b.id} value={b.id}>{b.name}{isPrivileged && !centreId ? ` — ${centreName(b.centre_id)}` : ''}</option>)}
           </select>
         </div>
         {batchId && (
@@ -356,7 +377,7 @@ export default function MarksEntry({ scope = 'central' }: { scope?: Scope }) {
                     {viewRows.map((r) => (
                       <tr key={r.regno} className="hover:bg-neutral-50/60">
                         <td className="px-5 py-2 font-mono text-xs text-neutral-500">{r.regno}</td>
-                        <td className="px-3 py-2 text-neutral-900">{r.student_name || '—'}</td>
+                        <td className="px-3 py-2 text-neutral-900">{r.student_name || '—'}<OriginBadge from={originOf.get(r.regno)?.from_batch} sheet={originOf.get(r.regno)?.sheet_batch} showSheet={hasMergedIn} /></td>
                         <td className="px-3 py-2">
                           {objectiveEntry ? (
                             <input type="number" min={0} max={numMax ?? undefined} value={r.marks ?? ''} disabled={r.absent} onChange={(e) => updateEntry(r.regno, { marks: e.target.value === '' ? null : Number(e.target.value) })} className={`${input} w-28`} />

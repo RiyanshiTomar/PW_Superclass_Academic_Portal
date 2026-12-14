@@ -78,15 +78,20 @@ export type BatchMergePlan = {
 }
 
 /** Merge batch `absorbedId` INTO `survivorId` from `mergeDate` (any two batches
- *  at the same centre). Before the merge date nothing of the absorbed batch is
- *  lost; from the merge date only the survivor's planner & tests run:
- *  - every student of the absorbed batch moves to the survivor;
- *  - its weekly schedule stops the day before the merge date;
- *  - its lectures from the merge date are removed (ones marked conducted stay);
- *  - its tests from the merge date are removed — a test shared with other
- *    batches just drops this batch, and a test that already has marks stays;
+ *  at the same centre). NOTHING is deleted. From the merge date only the
+ *  survivor's planner & tests run:
+ *  - every student of the absorbed batch moves to the survivor and remembers
+ *    where they came from (students.from_batch_id / from_batch_on);
+ *  - its weekly schedule stops the day before the merge date (rows that would
+ *    only start later simply never run — the batch is archived);
+ *  - its lectures from the merge date stay on record, inactive (an archived
+ *    batch holds no class);
+ *  - its own tests from the merge date with no marks are CANCELLED (kept, with
+ *    the reason "batch merged"); a test shared with other batches just drops
+ *    this batch; a test that already has marks is kept and shared;
  *  - its earlier tests are shared with the survivor (test_batch_mappings), so
- *    the moved students' old marks show in the survivor's results;
+ *    the moved students' old marks show — and can be edited — in the
+ *    survivor's Marks Entry / Results;
  *  - the batch is archived: status 'Merged', merged_into, merged_on.
  *  `dryRun` only counts what would happen. */
 export async function mergeBatch(
@@ -125,7 +130,7 @@ export async function mergeBatch(
   const schedRemove = sched.filter((r) => r.effective_from && r.effective_from >= mergeDate).map((r) => r.id)
   const schedEnd = sched.filter((r) => !(r.effective_from && r.effective_from >= mergeDate) && (!r.effective_to || r.effective_to >= mergeDate)).map((r) => r.id)
 
-  const lecRemove = lecRes.data.filter((l) => l.status !== 'conducted').map((l) => l.id)
+  const lecInactive = lecRes.data.filter((l) => l.status !== 'conducted').length
 
   // Every test this batch sits (its own or shared with other batches).
   const testIds = Array.from(new Set([...(mapRes.data ?? []).map((r) => r.test_id as string), ...(ownTestRes.data ?? []).map((r) => r.id as string)]))
@@ -158,7 +163,7 @@ export async function mergeBatch(
   const plan: BatchMergePlan = {
     students: stuRes.count ?? 0,
     schedulesEnded: schedEnd.length, schedulesRemoved: schedRemove.length,
-    lecturesRemoved: lecRemove.length, lecturesKept: lecRes.data.length - lecRemove.length,
+    lecturesRemoved: lecInactive, lecturesKept: lecRes.data.length - lecInactive,
     testsRemoved: remove.length, testsDetached: detach.length, testsKeptWithMarks: keptWithMarks, pastTestsShared: share.length,
   }
   if (dryRun) return { ok: true, plan }
@@ -187,28 +192,30 @@ export async function mergeBatch(
     const { error } = await supabase.from('test_batch_mappings').delete().eq('test_id', t.id).eq('batch_id', absorbedId)
     if (error) return { ok: false, error: `tests: ${error.message}` }
   }
+  // Its own later tests (no marks): cancelled, kept on record with the reason.
+  const { data: sv } = await supabase.from('batches').select('name').eq('id', survivorId).maybeSingle<{ name: string }>()
+  const reason = `Batch merged into ${sv?.name ?? 'another batch'} from ${mergeDate}`
   for (let i = 0; i < remove.length; i += 150) {
-    const { error } = await supabase.from('test_schedules').delete().in('id', remove.slice(i, i + 150).map((t) => t.id))
+    const ids = remove.slice(i, i + 150).map((t) => t.id)
+    let { error } = await supabase.from('test_schedules').update({ stage: 'Cancelled', cancel_reason: reason, cancelled_at: new Date().toISOString() }).in('id', ids)
+    if (error && /cancel_/.test(error.message)) ({ error } = await supabase.from('test_schedules').update({ stage: 'Cancelled' }).in('id', ids))
     if (error) return { ok: false, error: `tests: ${error.message}` }
   }
 
-  // 3. Lectures from the merge date (the survivor's planner runs from then).
-  for (let i = 0; i < lecRemove.length; i += 150) {
-    const { error } = await supabase.from('batch_planners').delete().in('id', lecRemove.slice(i, i + 150))
-    if (error) return { ok: false, error: `lectures: ${error.message}` }
-  }
+  // 3. Lectures from the merge date stay on record (the archived batch holds
+  //    no class, so they never show as classes); the survivor's planner runs.
 
-  // 4. Weekly schedule stops the day before the merge date.
-  if (schedRemove.length) {
-    const { error } = await supabase.from('batch_schedules').delete().in('id', schedRemove)
-    if (error) return { ok: false, error: `schedule: ${error.message}` }
-  }
+  // 4. Weekly schedule stops the day before the merge date. Rows that only
+  //    start later are left as they are (the archived batch never runs them).
   if (schedEnd.length) {
     const { error } = await supabase.from('batch_schedules').update({ effective_to: lastDay }).in('id', schedEnd)
     if (error) return { ok: false, error: `schedule: ${error.message}` }
   }
 
-  // 5. Students join the survivor.
+  // 5. Students join the survivor and remember where they came from (a
+  //    student merged twice keeps their FIRST batch).
+  const fresh = await supabase.from('students').update({ from_batch_id: absorbedId, from_batch_on: mergeDate }).eq('batch_id', absorbedId).is('from_batch_id', null)
+  if (fresh.error && !/from_batch/.test(fresh.error.message)) return { ok: false, error: `students: ${fresh.error.message}` }
   const { error: sErr } = await supabase.from('students').update({ batch_id: survivorId }).eq('batch_id', absorbedId)
   if (sErr) return { ok: false, error: `students: ${sErr.message}` }
 

@@ -66,7 +66,7 @@ export default function AdminHome() {
           { title: 'Central Team', desc: 'Add or remove central team members', href: '/admin/central-team' },
           { title: 'Branch Heads', desc: 'Assign branch heads to centres', href: '/admin/branch-heads' },
           { title: 'Batch Managers', desc: 'Manage batch managers across centres', href: '/admin/batch-managers' },
-          { title: 'Audit Log', desc: 'View all system activity', href: '/admin/audit-log' },
+          { title: 'Activity Log', desc: 'Who changed what — every change in the portal, old → new, with CSV', href: '/admin/audit-log' },
           { title: 'Audit Report', desc: 'Batch owner-wise lecture audit summary and CSV export', href: '/admin/audit-report' },
           { title: 'Test Overview', desc: 'All tests across centres and batches — held, cancelled, marks, audit — with CSV', href: '/admin/test-overview' },
         ]}

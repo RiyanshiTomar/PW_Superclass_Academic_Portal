@@ -5,10 +5,11 @@ import { Card } from '@/components/PortalShell'
 import { summarize } from '@/lib/results'
 import { overallResult, passMarksFor, type PassRule, type ScoreLine } from '@/lib/passing'
 import { seriesOf } from '@/lib/series'
+import OriginBadge from '@/components/OriginBadge'
 
 export type TWTest = { id: string; batch_id: string; subject_id: string | null; name: string; test_type: string; part_type: string; test_date: string; max_marks: number | null; pass_marks: number | null }
 export type TWResult = { test_id: string; regno: string; student_name: string | null; marks: number | null; absent: boolean }
-type Student = { regno: string; student_name: string | null }
+type Student = { regno: string; student_name: string | null; from_batch?: string | null; sheet_batch?: string | null }
 
 const round1 = (n: number) => Math.round(n * 10) / 10
 const fmtDate = (s: string) => new Date(s + 'T12:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
@@ -20,7 +21,8 @@ type Filter = 'all' | 'attention' | 'absent' | 'top'
 // subject-wise paper stats, who is doing well, who needs attention, and each
 // student's marks — the same scoring as everywhere else (absent = 0, program
 // passing criteria).
-export default function TestWiseResults({ tests, results, students, rule, subjectNames, batchName, initialKey }: {
+export default function TestWiseResults({ tests, results, students, rule, subjectNames, batchName, initialKey, showSheet }: {
+  showSheet?: boolean
   tests: TWTest[]; results: TWResult[]; students: Student[]; rule: PassRule
   subjectNames: Map<string, string>; batchName: string; initialKey?: string
 }) {
@@ -105,15 +107,15 @@ export default function TestWiseResults({ tests, results, students, rule, subjec
 
   const downloadCsv = () => {
     const cell = (v: string | number | null | undefined) => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t }
-    const head = ['Rank', 'Student ID', 'Student', ...view.papers.map((p) => `${p.name} /${p.t.max_marks ?? ''}`), 'Total', 'Max', 'Score % (absent = 0)', 'Result', 'Below the mark']
+    const head = ['Rank', 'Student ID', 'Student', 'Original batch', ...view.papers.map((p) => `${p.name} /${p.t.max_marks ?? ''}`), 'Total', 'Max', 'Score % (absent = 0)', 'Result', 'Below the mark']
     const body = [...view.list].sort((a, b) => (view.rankOf.get(a.regno) ?? 1e9) - (view.rankOf.get(b.regno) ?? 1e9)).map((x) => [
-      view.rankOf.get(x.regno) ?? '', x.regno, x.name,
+      view.rankOf.get(x.regno) ?? '', x.regno, x.name, students.find((s) => s.regno === x.regno)?.from_batch ?? (showSheet ? students.find((s) => s.regno === x.regno)?.sheet_batch ?? '' : ''),
       ...x.cells.map((m) => (m?.absent ? 'AB' : m?.marks ?? '')),
       x.max ? x.obtained : '', x.max || '', x.res.aggregate ?? '', x.attempted ? x.res.status ?? '' : x.entered ? 'Absent' : 'Not entered', x.res.reasons.join('; '),
     ])
     const paperRows = [[], ['SUBJECT-WISE'], ['Paper', 'Date', 'Appeared', 'Absent', 'Not entered', 'Avg %', 'Highest', 'Lowest', 'Pass %', 'Topper'],
       ...view.papers.map((p) => [p.name, p.t.test_date, p.sum.attempted, p.sum.absent, p.notEntered, p.sum.avgPct ?? '', p.sum.highest ?? '', p.sum.lowest ?? '', p.sum.passPct ?? '', p.bestName ?? ''])]
-    const lines = [[`${batchName} — ${current.label}`], ['Criteria', rule.label], [], head, ...body, ...paperRows]
+    const lines = [[`${batchName} — ${current.label}`], ['Criteria', rule.label], ['Total students', students.length, 'Attempted', view.appeared, 'Absent', view.allAbsent.length, 'Not entered', view.noRecord], [], head, ...body, ...paperRows]
     const blob = new Blob(['﻿' + lines.map((l) => l.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob); a.download = `${batchName} - ${current.label}.csv`; a.click()
@@ -134,9 +136,11 @@ export default function TestWiseResults({ tests, results, students, rule, subjec
         <span className="text-xs text-neutral-400 pb-3">Criteria: {rule.label} · absent = 0</span>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        <div className={`${tile} border-sky-100 bg-gradient-to-br from-sky-50 to-white`}><div className="text-3xl font-black text-sky-600">{view.appeared}<span className="text-lg text-neutral-400">/{students.length}</span></div><div className="text-xs font-medium text-sky-900/60 mt-1">Appeared</div></div>
-        <div className={`${tile} border-rose-100 bg-gradient-to-br from-rose-50 to-white`}><div className="text-3xl font-black text-rose-600">{view.allAbsent.length}</div><div className="text-xs font-medium text-rose-900/60 mt-1">Absent{view.noRecord ? ` · ${view.noRecord} not entered` : ''}</div></div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className={`${tile} border-neutral-200 bg-gradient-to-br from-neutral-50 to-white`}><div className="text-3xl font-black text-neutral-800">{students.length}</div><div className="text-xs font-medium text-neutral-500 mt-1">Total students</div></div>
+        <div className={`${tile} border-sky-100 bg-gradient-to-br from-sky-50 to-white`}><div className="text-3xl font-black text-sky-600">{view.appeared}</div><div className="text-xs font-medium text-sky-900/60 mt-1">Attempted the test</div></div>
+        <div className={`${tile} border-rose-100 bg-gradient-to-br from-rose-50 to-white`}><div className="text-3xl font-black text-rose-600">{view.allAbsent.length}</div><div className="text-xs font-medium text-rose-900/60 mt-1">Absent</div></div>
+        <div className={`${tile} border-amber-100 bg-gradient-to-br from-amber-50 to-white`}><div className={`text-3xl font-black ${view.noRecord ? 'text-amber-600' : 'text-neutral-300'}`}>{view.noRecord}</div><div className="text-xs font-medium text-amber-900/60 mt-1">Marks not entered</div></div>
         <div className={`${tile} border-violet-100 bg-gradient-to-br from-violet-50 to-white`}><div className={`text-3xl font-black ${tone(view.avg)}`}>{view.avg != null ? `${view.avg}%` : '—'}</div><div className="text-xs font-medium text-violet-900/60 mt-1">Batch average</div></div>
         <div className={`${tile} border-emerald-100 bg-gradient-to-br from-emerald-50 to-white`}><div className="text-3xl font-black text-emerald-600">{view.passing}</div><div className="text-xs font-medium text-emerald-900/60 mt-1">Passed</div></div>
         <div className={`${tile} border-amber-100 bg-gradient-to-br from-amber-50 to-white`}><div className="text-3xl font-black text-amber-600">{view.failing.length}</div><div className="text-xs font-medium text-amber-900/60 mt-1">Failed</div></div>
@@ -220,7 +224,7 @@ export default function TestWiseResults({ tests, results, students, rule, subjec
               {rows.map((x) => (
                 <tr key={x.regno} className={x.attempted > 0 && x.res.status === 'Fail' ? 'bg-rose-50/40' : ''}>
                   <td className="px-5 py-2 tabular-nums text-neutral-500">{view.rankOf.get(x.regno) ?? '—'}</td>
-                  <td className="px-3 py-2"><div className="font-medium text-neutral-900">{x.name}</div><div className="text-xs text-neutral-400">{x.regno}</div></td>
+                  <td className="px-3 py-2"><div className="font-medium text-neutral-900">{x.name}<OriginBadge from={students.find((s) => s.regno === x.regno)?.from_batch} sheet={students.find((s) => s.regno === x.regno)?.sheet_batch} showSheet={showSheet} /></div><div className="text-xs text-neutral-400">{x.regno}</div></td>
                   {x.cells.map((m, i) => {
                     const t = current.tests[i]
                     const pm = passMarksFor(t, rule)

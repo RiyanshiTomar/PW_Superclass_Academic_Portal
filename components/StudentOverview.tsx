@@ -21,7 +21,7 @@ import { Alert, Card, PageHeader } from '@/components/PortalShell'
 type Scope = 'central' | 'branch' | 'batch-manager'
 type Batch = { id: string; name: string; centre_id: string; batch_manager_id: string | null; start_date: string; end_date: string; programs?: { name: string } | { name: string }[] | null }
 type Centre = { id: string; name: string; branch_head_id: string | null }
-type Student = { regno: string; student_name: string | null }
+type Student = { regno: string; student_name: string | null; from_batch?: string | null; sheet_batch?: string | null }
 type Test = { id: string; batch_id: string; subject_id: string | null; name: string; test_type: string; part_type: string; test_date: string; max_marks: number | null; pass_marks: number | null }
 type Mark = { test_id: string; regno: string; marks: number | null; absent: boolean }
 type Att = { regno: string; attendance_date: string; first_punch_in: string | null; last_punch_out: string | null }
@@ -377,7 +377,7 @@ export default function StudentOverview({ scope = 'central' }: { scope?: Scope }
 <div class="head"><div><h1>Student Marksheet</h1><div class="muted">${esc(centreName)}</div></div><div class="muted">Till ${esc(fmtDate(todayISO()))}</div></div>
 <div class="info">
   <div><b>Name:</b> ${esc(s.student_name || '—')}</div><div><b>Student ID:</b> ${esc(s.regno)}</div>
-  <div><b>Batch:</b> ${esc(batch.name)}</div><div><b>Batch dates:</b> ${esc(fmtDate(batch.start_date))} – ${esc(fmtDate(batch.end_date))}</div>
+  <div><b>Batch:</b> ${esc(batch.name)}${s.from_batch ? ` (from ${esc(s.from_batch)})` : ''}</div><div><b>Batch dates:</b> ${esc(fmtDate(batch.start_date))} – ${esc(fmtDate(batch.end_date))}</div>
 </div>
 <div class="kpis">
   <div class="kpi"><span class="muted">Overall score</span><b>${v.result.aggregate != null ? `${v.result.aggregate}%` : '—'}</b><span class="muted">Batch ${overallRank.batchAvg ?? '—'}% · absent = 0</span></div>
@@ -401,7 +401,7 @@ ${v.months.length ? `<table><thead><tr><th>Month</th><th>Class days</th><th>Pres
   const downloadStudent = () => {
     if (!student || !view || !batch) return
     const lines: (string | number | null)[][] = [
-      ['Student', student.student_name || ''], ['Student ID', student.regno], ['Batch', batch.name], ['Centre', centreName],
+      ['Student', student.student_name || ''], ['Student ID', student.regno], ['Batch', batch.name], ['Original batch', student.from_batch ?? ''], ['Centre', centreName],
       ['Batch dates', `${batch.start_date} to ${batch.end_date}`],
       ['Rank in batch', view.rank ? `${view.rank} / ${overallRank.list.length}` : '—'],
       ['Overall score % (absent = 0)', view.result.aggregate ?? '—'], ['Batch overall %', overallRank.batchAvg ?? '—'],
@@ -442,7 +442,7 @@ ${v.months.length ? `<table><thead><tr><th>Month</th><th>Class days</th><th>Pres
   // Every student of the batch on one sheet.
   const downloadBatch = () => {
     if (!batch) return
-    const header = ['Student ID', 'Student', 'Rank', 'Overall score % (absent = 0)', 'Result', 'Tests attempted', 'Tests absent', 'Attendance %',
+    const header = ['Student ID', 'Student', 'Original batch', 'Rank', 'Overall score % (absent = 0)', 'Result', 'Tests attempted', 'Tests absent', 'Attendance %',
       ...series.flatMap((g) => [`${g.label} %`, `${g.label} result`, `${g.label} rank`]),
       ...scoredTests.map((t) => `${t.name} (${t.test_date}) /${t.max_marks ?? ''}`)]
     const lines = students.map((s) => {
@@ -452,7 +452,7 @@ ${v.months.length ? `<table><thead><tr><th>Month</th><th>Class days</th><th>Pres
       const res = overallResult(linesOf(s.regno), rule, (id) => subjectNames.get(id) ?? 'Subject')
       const present = classDays.filter((d) => isPresent(s.regno, d)).length
       return [
-        s.regno, s.student_name || '', rank >= 0 ? rank + 1 : '',
+        s.regno, s.student_name || '', s.from_batch ?? '', rank >= 0 ? rank + 1 : '',
         res.aggregate ?? '', res.status ?? '',
         pcts.length, ps.filter((m) => m?.absent).length,
         classDays.length ? round1((present / classDays.length) * 100) : '',
@@ -516,7 +516,7 @@ ${v.months.length ? `<table><thead><tr><th>Month</th><th>Class days</th><th>Pres
                   <div key={s.regno} className={`flex items-center gap-1 rounded-lg ${regno === s.regno ? 'bg-violet-600 text-white' : 'hover:bg-neutral-100 text-neutral-800'}`}>
                     <button onClick={() => setRegno(s.regno)} className="flex-1 min-w-0 text-left px-2.5 py-2 text-sm">
                       <div className="font-medium truncate">{s.student_name || s.regno}</div>
-                      <div className={`text-[11px] ${regno === s.regno ? 'text-violet-100' : 'text-neutral-400'}`}>{s.regno}{r >= 0 ? ` · Rank ${r + 1}` : ''}</div>
+                      <div className={`text-[11px] ${regno === s.regno ? 'text-violet-100' : 'text-neutral-400'}`}>{s.regno}{r >= 0 ? ` · Rank ${r + 1}` : ''}{s.from_batch ? ` · from ${s.from_batch}` : ''}</div>
                     </button>
                     <button onClick={() => openMarksheet(s)} title="Download marksheet (PDF)" className={`shrink-0 mr-1.5 h-7 w-7 grid place-items-center rounded-md text-xs ${regno === s.regno ? 'hover:bg-violet-500' : 'text-violet-600 hover:bg-violet-100'}`}>⬇</button>
                   </div>
@@ -534,7 +534,7 @@ ${v.months.length ? `<table><thead><tr><th>Month</th><th>Class days</th><th>Pres
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
                     <h3 className="text-xl font-bold text-neutral-950">{student.student_name || student.regno}</h3>
-                    <p className="text-sm text-neutral-500">{student.regno} · {batch?.name} · {centres.find((c) => c.id === batch?.centre_id)?.name}</p>
+                    <p className="text-sm text-neutral-500">{student.regno} · {batch?.name} · {centres.find((c) => c.id === batch?.centre_id)?.name}{student.from_batch && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 text-xs font-semibold">merged in from {student.from_batch}</span>}</p>
                   </div>
                   <div className="text-right">
                     {batch && <p className="text-xs text-neutral-400">Batch {fmtDate(batch.start_date)} → {fmtDate(batch.end_date)}</p>}

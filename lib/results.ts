@@ -6,7 +6,7 @@ import { activeBatchStudents } from '@/lib/students'
 // objective marks, importing subjective marks, and batch-wise summaries.
 // ============================================================
 
-export type RosterStudent = { regno: string; name: string }
+export type RosterStudent = { regno: string; name: string; from_batch?: string | null; sheet_batch?: string | null }
 export type ResultRow = { regno: string; student_name: string; marks: number | null; absent: boolean; source: string }
 export type MarkEntry = { regno: string; student_name: string; marks: number | null; absent: boolean }
 
@@ -19,7 +19,7 @@ export async function fetchRoster(
   const { data, error } = await activeBatchStudents(supabase, batchId)
   if (error) return { students: [], error }
   if (!data || data.length === 0) return { students: [], error: 'No students assigned to this batch yet — the Branch Head assigns students under Students.' }
-  return { students: data.map((r) => ({ regno: r.regno as string, name: (r.student_name as string) ?? '' })) }
+  return { students: data.map((r) => ({ regno: r.regno, name: r.student_name ?? '', from_batch: r.from_batch, sheet_batch: r.sheet_batch })) }
 }
 
 export async function fetchResults(supabase: SupabaseClient, testId: string): Promise<ResultRow[]> {

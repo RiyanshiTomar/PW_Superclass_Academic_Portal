@@ -18,7 +18,7 @@ const NAV = [
   { label: 'Attendance', href: '/admin/attendance' },
   { label: 'Audit Report', href: '/admin/audit-report' },
   { label: 'Test Overview', href: '/admin/test-overview' },
-  { label: 'Audit Log', href: '/admin/audit-log' },
+  { label: 'Activity Log (who changed what)', href: '/admin/audit-log' },
   { label: 'Usage Report', href: '/admin/usage' },
 ]
 

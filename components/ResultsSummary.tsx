@@ -10,6 +10,7 @@ import { passRuleFor, passMarksFor } from '@/lib/passing'
 import { Alert, Card, PageHeader } from '@/components/PortalShell'
 import TestWiseResults from '@/components/TestWiseResults'
 import { seriesOf } from '@/lib/series'
+import { mergedInto } from '@/lib/students'
 import { groupSittings, combineMarks } from '@/lib/test-groups'
 
 type Scope = 'central' | 'admin' | 'branch' | 'batch-manager' | 'faculty'
@@ -31,7 +32,8 @@ export default function ResultsSummary({ scope = 'central' }: { scope?: Scope })
   const [filterCentre, setFilterCentre] = useState('')
   const [results, setResults] = useState<Result[]>([])
   const [studentCount, setStudentCount] = useState(0)
-  const [roster, setRoster] = useState<{ regno: string; student_name: string | null }[]>([])
+  const [roster, setRoster] = useState<{ regno: string; student_name: string | null; from_batch?: string | null; sheet_batch?: string | null }[]>([])
+  const [hasMergedIn, setHasMergedIn] = useState(false)
   const [subjectNames, setSubjectNames] = useState<Map<string, string>>(new Map())
   const [view, setView] = useState<'batch' | 'test'>('batch')
   const [seriesKey, setSeriesKey] = useState<string | undefined>(undefined)
@@ -125,6 +127,7 @@ export default function ResultsSummary({ scope = 'central' }: { scope?: Scope })
       setResults(rRes.data.filter((r) => own.has(r.test_id) || regnos.has(r.regno)))
       setStudentCount(sRes.data.length)
       setRoster(sRes.data)
+      setHasMergedIn((await mergedInto(supabase, batchId)).length > 0)
       setSubjectNames(new Map(((subjRes.data ?? []) as { id: string; name: string }[]).map((r) => [r.id, r.name])))
       setLoadingBatch(false)
     })()
@@ -229,6 +232,7 @@ export default function ResultsSummary({ scope = 'central' }: { scope?: Scope })
           tests={batchTests.filter((t) => t.test_date <= new Date().toISOString().slice(0, 10) || results.some((r) => r.test_id === t.id && (r.absent || r.marks != null)))}
           results={results}
           students={roster}
+          showSheet={hasMergedIn}
           rule={rule}
           subjectNames={subjectNames}
           batchName={batches.find((b) => b.id === batchId)?.name ?? ''}
@@ -271,10 +275,13 @@ export default function ResultsSummary({ scope = 'central' }: { scope?: Scope })
               <table className="w-full text-left text-sm">
                 <thead><tr className="bg-neutral-50 text-neutral-500 text-xs uppercase tracking-wider">
                   <th className="px-5 py-2">Test</th><th className="px-3 py-2">Date</th><th className="px-3 py-2">Type</th>
-                  <th className="px-3 py-2">Attempted</th><th className="px-3 py-2">Avg</th><th className="px-3 py-2">Avg %</th><th className="px-3 py-2">Pass %</th>
+                  <th className="px-3 py-2" title="Students in the batch (plus any with marks who have since left)">Students</th><th className="px-3 py-2">Attempted</th><th className="px-3 py-2">Absent</th><th className="px-3 py-2">Not entered</th><th className="px-3 py-2">Avg</th><th className="px-3 py-2">Avg %</th><th className="px-3 py-2">Pass %</th>
                 </tr></thead>
                 <tbody className="divide-y divide-neutral-100">
-                  {perTest.map(({ test, summary }) => (
+                  {perTest.map(({ test, summary, rows }) => {
+                    const total = new Set([...roster.map((s) => s.regno), ...rows.filter((r) => r.absent || r.marks != null).map((r) => r.regno)]).size
+                    const notEntered = Math.max(0, total - summary.attempted - summary.absent)
+                    return (
                     <tr key={test.id} onClick={() => { if (summary.entered > 0) { setSeriesKey(seriesOf(test.name).key); setView('test') } }} className={`hover:bg-neutral-50/60 ${summary.entered > 0 ? 'cursor-pointer' : ''}`} title={summary.entered > 0 ? 'Open test-wise view' : undefined}>
                       <td className="px-5 py-2 font-medium text-neutral-900">
                         {test.name}
@@ -282,12 +289,15 @@ export default function ResultsSummary({ scope = 'central' }: { scope?: Scope })
                       </td>
                       <td className="px-3 py-2 text-neutral-500">{fmtDate(test.test_date)}</td>
                       <td className="px-3 py-2 text-neutral-500">{test.test_type}</td>
-                      <td className="px-3 py-2">{summary.attempted}{summary.absent ? ` · ${summary.absent} ab` : ''}</td>
+                      <td className="px-3 py-2 tabular-nums font-medium">{total}</td>
+                      <td className="px-3 py-2 tabular-nums text-emerald-700 font-semibold">{summary.attempted}</td>
+                      <td className={`px-3 py-2 tabular-nums ${summary.absent ? 'text-rose-600 font-semibold' : 'text-neutral-400'}`}>{summary.absent}</td>
+                      <td className={`px-3 py-2 tabular-nums ${notEntered && summary.entered ? 'text-amber-600' : 'text-neutral-400'}`}>{summary.entered ? notEntered : '—'}</td>
                       <td className="px-3 py-2">{summary.average ?? '—'}{test.max_marks ? <span className="text-neutral-400"> / {test.max_marks}</span> : ''}</td>
                       <td className="px-3 py-2 font-semibold">{summary.avgPct != null ? `${summary.avgPct}%` : '—'}</td>
                       <td className={`px-3 py-2 font-semibold ${summary.passPct == null ? 'text-neutral-300' : summary.passPct >= 60 ? 'text-emerald-600' : 'text-amber-600'}`}>{summary.passPct != null ? `${summary.passPct}%` : '—'}</td>
                     </tr>
-                  ))}
+                  )})}
                 </tbody>
               </table>
             </div>

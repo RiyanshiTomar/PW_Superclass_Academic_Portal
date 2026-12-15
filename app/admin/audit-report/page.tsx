@@ -7,6 +7,7 @@ import { fetchAll } from '@/lib/supabase/fetch-all'
 import { toMinutes, weeklySlotActiveOn } from '@/lib/utils'
 import { matchClasses } from '@/lib/audit-match'
 import { substitutesBetween, subKey } from '@/lib/substitutes'
+import TestAuditReport from '@/components/TestAuditReport'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -136,6 +137,7 @@ export default function AuditReportPage() {
   const [filterFrom,   setFilterFrom]   = useState(AUDIT_START)
   const [filterTo,     setFilterTo]     = useState(new Date().toISOString().split('T')[0])
   const [view,         setView]         = useState<'summary' | 'detail'>('summary')
+  const [kind,         setKind]         = useState<'lectures' | 'tests'>('lectures')
 
   // ─── Load ─────────────────────────────────────────────────────────────────
 
@@ -403,9 +405,19 @@ export default function AuditReportPage() {
     <div className="space-y-5">
       <PageHeader
         title="Audit Report"
-        description="Batch owner-wise audit summary and detailed lecture-level report with CSV export."
+        description="Lecture and test audits — owner / centre summary and full detail, with CSV export."
       />
 
+      <div className="flex gap-2 border-b border-neutral-200">
+        {([['lectures', '📚 Lectures'], ['tests', '📝 Tests']] as const).map(([k, l]) => (
+          <button key={k} onClick={() => setKind(k)}
+            className={`px-5 py-2.5 text-sm font-semibold -mb-px border-b-2 transition-colors ${kind === k ? 'border-violet-600 text-violet-700' : 'border-transparent text-neutral-500 hover:text-neutral-800'}`}>
+            {l}
+          </button>
+        ))}
+      </div>
+
+      {kind === 'tests' ? <TestAuditReport /> : (<>
       {message && <Alert type="error">{message.text}</Alert>}
 
       {/* ── Controls ── */}
@@ -642,6 +654,7 @@ export default function AuditReportPage() {
           </table>
         </Card>
       )}
+      </>)}
     </div>
   )
 }

@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { timesOverlap, toMinutes } from '@/lib/utils'
 import { minutesToTimeString } from '@/lib/validation'
-import { classLectureIds } from '@/lib/audit-match'
+import { classLectureIds, cancelledSlotKeys, slotCancelled } from '@/lib/audit-match'
 
 function batchName(value: unknown): string {
   if (Array.isArray(value)) return (value[0] as { name?: string })?.name ?? 'another batch'
@@ -38,7 +38,7 @@ export async function checkWeeklyScheduleOverlap(
 ): Promise<string | false> {
   let query = supabase
     .from('batch_schedules')
-    .select('start_time, end_time, effective_from, effective_to, batches(name, start_date, end_date, status)')
+    .select('batch_id, subject_id, start_time, end_time, effective_from, effective_to, batches(name, start_date, end_date, status)')
     .eq('faculty_id', facultyId)
     .eq('day_of_week', dayOfWeek)
 
@@ -46,9 +46,12 @@ export async function checkWeeklyScheduleOverlap(
 
   const { data } = await query
   if (!data?.length) return false
+  // One-day check: a class cancelled that day doesn't hold the faculty.
+  const cx = newFrom && newFrom === newTo ? await cancelledSlotKeys(supabase, newFrom) : null
 
   for (const row of data) {
     if (!timesOverlap(startTime, endTime, row.start_time.slice(0, 5), row.end_time.slice(0, 5))) continue
+    if (cx && slotCancelled(cx, row)) continue
     const b = batchOf(row.batches)
     if (b?.status === 'Merged') continue
     const exFrom = (row.effective_from as string | null) ?? b?.start_date ?? null
@@ -74,7 +77,7 @@ export async function checkClassroomScheduleOverlap(
 ): Promise<string | false> {
   let query = supabase
     .from('batch_schedules')
-    .select('start_time, end_time, effective_from, effective_to, batches(name, start_date, end_date, status)')
+    .select('batch_id, subject_id, start_time, end_time, effective_from, effective_to, batches(name, start_date, end_date, status)')
     .eq('classroom_id', classroomId)
     .eq('day_of_week', dayOfWeek)
 
@@ -82,9 +85,12 @@ export async function checkClassroomScheduleOverlap(
 
   const { data } = await query
   if (!data?.length) return false
+  // One-day check: a class cancelled that day leaves the room free.
+  const cx = newFrom && newFrom === newTo ? await cancelledSlotKeys(supabase, newFrom) : null
 
   for (const row of data) {
     if (!timesOverlap(startTime, endTime, row.start_time.slice(0, 5), row.end_time.slice(0, 5))) continue
+    if (cx && slotCancelled(cx, row)) continue
     const b = batchOf(row.batches)
     if (b?.status === 'Merged') continue
     const exFrom = (row.effective_from as string | null) ?? b?.start_date ?? null

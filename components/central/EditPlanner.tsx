@@ -359,7 +359,7 @@ export default function EditPlanner() {
     const taken = new Set(rows.map((r) => r.db_id).filter(Boolean))
     const end = liveBoundsRef.current.end
     const free = liveBuffers.filter((b) => b.subject_id === activeSubject && !taken.has(b.id) && b.planned_date >= todayISO && (!end || b.planned_date <= end))
-    return { lecturesLeft: left.length, hoursLeft: mins / 60, conducted: done, buffersLeft: free.length, nextBuffer: free[0]?.planned_date ?? null, endDate: end || null }
+    return { lecturesLeft: left.length, hoursLeft: mins / 60, conducted: done, buffersLeft: free.length, nextBuffer: free[0]?.planned_date ?? null, endDate: end || null, free }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, activeSubject, liveBuffers])
 
@@ -991,6 +991,23 @@ export default function EditPlanner() {
                 {scheduleLines(activeSubject).length ? scheduleLines(activeSubject).map((l) => <span key={l} className="inline-block mr-3 px-2 py-0.5 rounded bg-violet-50 text-violet-800 border border-violet-100">{l}</span>) : <span className="text-amber-700">No weekly slot in the Batch Scheduler yet.</span>}
                 <div className="text-neutral-400 mt-1">Lecture dates can only be on these days and dates — they follow the Batch Scheduler. Change the schedule there to use other days.</div>
               </div>
+            )}
+            {liveLinkId && (
+              <details className="mt-3 pt-3 border-t border-neutral-100 text-xs text-neutral-600">
+                <summary className="cursor-pointer font-semibold text-neutral-500 uppercase tracking-wider">
+                  Spare (buffer) classes of {subjName(activeSubject)} · {summary.free.length} <span className="normal-case font-normal text-violet-600 ml-1">▼ show dates</span>
+                </summary>
+                <p className="text-neutral-400 mt-1">Class slots of this subject (today → batch end) with no topic in them. They aren&apos;t rows in the list below; an extra, shifted or cancelled-and-moved lecture fills the next one.</p>
+                {summary.free.length === 0 ? <p className="mt-2 text-amber-700">No spare class left before the batch end.</p> : (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {summary.free.map((b) => (
+                      <span key={b.id} className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-100">
+                        {new Date(b.planned_date + 'T12:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: '2-digit' })}{b.start_time ? ` · ${b.start_time.slice(0, 5)}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </details>
             )}
             {liveLinkId && filterBatch && activeSubject && (
               <PlannerTools batchId={filterBatch} subjectId={activeSubject} subjectName={subjName(activeSubject)} onChanged={() => loadLiveRows(liveLinkId)} />

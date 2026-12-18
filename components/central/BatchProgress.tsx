@@ -172,7 +172,7 @@ export default function BatchProgress() {
                     </p>
                   </div>
                   <div className={`px-3 py-1 rounded-full text-sm font-medium border ${getStatusColor(progress.status)}`}>
-                    {progress.status.replace('_', ' ').toUpperCase()}
+                    {({ on_track: 'ON TRACK', behind: 'AUDIT PENDING', critically_behind: "DOESN'T FIT END DATE", ahead: 'AHEAD' } as Record<string, string>)[progress.status] ?? progress.status}
                   </div>
                 </div>
 
@@ -200,26 +200,26 @@ export default function BatchProgress() {
                   {/* Expected vs Actual */}
                   <div className={`rounded-lg p-3 ${progress.lecturesCompleted >= progress.lecturesExpected ? 'bg-emerald-50' : 'bg-red-50'}`}>
                     <div className={`text-xs mb-1 ${progress.lecturesCompleted >= progress.lecturesExpected ? 'text-emerald-600' : 'text-red-600'}`}>
-                      Expected vs Actual
+                      Held vs due by today
                     </div>
                     <div className={`font-semibold text-lg ${progress.lecturesCompleted >= progress.lecturesExpected ? 'text-emerald-900' : 'text-red-900'}`}>
                       {progress.lecturesCompleted} / {progress.lecturesExpected}
                     </div>
                     <div className={`text-xs ${progress.lecturesCompleted >= progress.lecturesExpected ? 'text-emerald-700' : 'text-red-700'}`}>
-                      {progress.lecturesCompleted >= progress.lecturesExpected ? 'On track' : `${progress.lecturesExpected - progress.lecturesCompleted} behind`}
+                      {progress.lecturesNotMarked === 0 ? 'All due classes marked held' : `${progress.lecturesNotMarked} not marked held yet`}
                     </div>
                   </div>
 
                   {/* Buffer Usage */}
                   <div className={`rounded-lg p-3 ${progress.bufferUtilizationPercentage > 75 ? 'bg-amber-50' : 'bg-neutral-50'}`}>
                     <div className={`text-xs mb-1 ${progress.bufferUtilizationPercentage > 75 ? 'text-amber-600' : 'text-neutral-500'}`}>
-                      Buffer Usage
+                      Spare classes left
                     </div>
                     <div className={`font-semibold text-lg ${progress.bufferUtilizationPercentage > 75 ? 'text-amber-900' : 'text-neutral-900'}`}>
-                      {progress.bufferUtilizationPercentage}%
+                      {progress.bufferSlotsRemaining}
                     </div>
                     <div className={`text-xs ${progress.bufferUtilizationPercentage > 75 ? 'text-amber-700' : 'text-neutral-600'}`}>
-                      {progress.bufferSlotsRemaining} / {progress.totalBufferSlots} left
+                      {progress.lecturesLeft} lecture(s) still to teach
                     </div>
                   </div>
                 </div>

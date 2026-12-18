@@ -44,6 +44,20 @@ export function matchClasses<S extends SlotLike, P extends LectureLike>(slots: S
   return picks
 }
 
+/** Weekly slots whose class is CANCELLED (or rescheduled away) on `date` —
+ *  keys `batch|subject|HH:MM` from the cancel markers. A cancelled class is
+ *  still shown in the Calendar, but its time frees the batch, the faculty and
+ *  the room, so another class / test can use that hall. */
+export async function cancelledSlotKeys(supabase: SupabaseClient, date: string): Promise<Set<string>> {
+  const { data } = await supabase.from('batch_planners').select('batch_id, subject_id, start_time')
+    .eq('planned_date', date).eq('status', 'cancelled').not('start_time', 'is', null)
+  return new Set(((data ?? []) as { batch_id: string; subject_id: string | null; start_time: string }[]).map((r) => slotKey(r.batch_id, r.subject_id, r.start_time)))
+}
+export const slotKey = (batchId: string, subjectId: string | null, start: string) => `${batchId}|${subjectId ?? ''}|${start.slice(0, 5)}`
+/** True when this weekly slot's class is cancelled on that date. */
+export const slotCancelled = (keys: Set<string>, r: { batch_id?: string; subject_id?: string | null; start_time: string }) =>
+  !!r.batch_id && keys.has(slotKey(r.batch_id, r.subject_id ?? null, r.start_time))
+
 type ClassSlot = SlotLike & { day_of_week: number; effective_from: string | null; effective_to: string | null; batches?: unknown }
 type DatedLecture = LectureLike & { planned_date: string | null }
 

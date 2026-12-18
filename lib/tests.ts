@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { toMinutes, addDaysToDate, weeklySlotActiveOn, WEEKLY_SLOT_COLS } from '@/lib/utils'
-import { classLectureIds } from '@/lib/audit-match'
+import { classLectureIds, cancelledSlotKeys, slotCancelled } from '@/lib/audit-match'
 import { notify } from '@/lib/notifications'
 import { fetchAll, fetchAllIn } from '@/lib/supabase/fetch-all'
 
@@ -31,7 +31,7 @@ const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().trim()
 //  • Two DIFFERENT rooms at the same time are fine. A clash is only the same
 //    room, the same faculty, or the same batch booked twice at once.
 
-type WeeklyRow = { start_time: string; end_time: string; effective_from: string | null; effective_to: string | null; batches: unknown }
+type WeeklyRow = { batch_id?: string; subject_id?: string | null; start_time: string; end_time: string; effective_from: string | null; effective_to: string | null; batches: unknown }
 
 /** Live planner lectures only (buffers & cancelled hold no slot) — wraps a select. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -255,9 +255,12 @@ export async function getBatchFreeWindows(
   const dow = new Date(args.date + 'T12:00:00').getDay()
   const busy: [number, number][] = []
 
-  const { data: wk } = await supabase.from('batch_schedules').select(`start_time, end_time, ${WEEKLY_SLOT_COLS}`).eq('batch_id', args.batchId).eq('day_of_week', dow)
+  const [{ data: wk }, cx] = await Promise.all([
+    supabase.from('batch_schedules').select(`batch_id, subject_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`).eq('batch_id', args.batchId).eq('day_of_week', dow),
+    cancelledSlotKeys(supabase, args.date),
+  ])
   for (const r of (wk ?? []) as WeeklyRow[]) {
-    if (weeklySlotActiveOn(r, args.date)) busy.push([toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5))])
+    if (weeklySlotActiveOn(r, args.date) && !slotCancelled(cx, r)) busy.push([toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5))])
   }
 
   const { data: plRaw } = await liveLectures(supabase.from('batch_planners').select('id, batch_id, start_time, duration_minutes').eq('batch_id', args.batchId).eq('planned_date', args.date).not('start_time', 'is', null))
@@ -311,10 +314,12 @@ export async function validateTestSlot(supabase: SupabaseClient, slot: TestSlot,
   const e = s + slot.durationMinutes
   const dow = new Date(slot.date + 'T12:00:00').getDay()
 
+  let cxP: Promise<Set<string>> | null = null
   const weeklyClash = async (col: string, val: string, label: string) => {
-    const { data } = await supabase.from('batch_schedules').select(`start_time, end_time, ${WEEKLY_SLOT_COLS}`).eq(col, val).eq('day_of_week', dow)
+    const { data } = await supabase.from('batch_schedules').select(`batch_id, subject_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`).eq(col, val).eq('day_of_week', dow)
+    const cx = await (cxP ??= cancelledSlotKeys(supabase, slot.date))
     for (const r of (data ?? []) as WeeklyRow[]) {
-      if (!weeklySlotActiveOn(r, slot.date)) continue
+      if (!weeklySlotActiveOn(r, slot.date) || slotCancelled(cx, r)) continue
       if (overlaps(s, e, toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5))))
         return `${label} — recurring slot ${r.start_time.slice(0, 5)}–${r.end_time.slice(0, 5)}`
     }
@@ -744,11 +749,12 @@ async function findNextFreeSlot(
     // Weekly class in the room on this day
     const { data: wk } = await supabase
       .from('batch_schedules')
-      .select(`classroom_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`)
+      .select(`batch_id, subject_id, classroom_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`)
       .in('classroom_id', centreRoomIds)
       .eq('day_of_week', dow)
+    const cxDay = await cancelledSlotKeys(supabase, dateStr)
     for (const r of (wk ?? []) as (WeeklyRow & { classroom_id: string })[]) {
-      if (weeklySlotActiveOn(r, dateStr) && overlaps(s, e, toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5)))) {
+      if (weeklySlotActiveOn(r, dateStr) && !slotCancelled(cxDay, r) && overlaps(s, e, toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5)))) {
         busyRooms.add(r.classroom_id)
       }
     }
@@ -916,7 +922,7 @@ export async function getFreeFacultyIds(
   const busy = new Set<string>()
 
   const [wkRes, plRes, tsRes] = await Promise.all([
-    supabase.from('batch_schedules').select(`faculty_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`).in('faculty_id', args.candidateFacultyIds).eq('day_of_week', dow),
+    supabase.from('batch_schedules').select(`batch_id, subject_id, faculty_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`).in('faculty_id', args.candidateFacultyIds).eq('day_of_week', dow),
     liveLectures(supabase.from('batch_planners').select('id, batch_id, faculty_id, start_time, duration_minutes').in('faculty_id', args.candidateFacultyIds).eq('planned_date', args.date).not('start_time', 'is', null))
       .then(async (r: { data: unknown }) => ({ data: await classesOnly(supabase, r.data as { id: string; batch_id: string; faculty_id: string | null; start_time: string; duration_minutes: number }[] | null, args.date) })),
     (async () => {
@@ -925,8 +931,9 @@ export async function getFreeFacultyIds(
       return q
     })(),
   ])
+  const cxF = await cancelledSlotKeys(supabase, args.date)
   for (const r of (wkRes.data ?? []) as (WeeklyRow & { faculty_id: string | null })[]) {
-    if (r.faculty_id && weeklySlotActiveOn(r, args.date) && overlaps(s, e, toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5)))) busy.add(r.faculty_id)
+    if (r.faculty_id && weeklySlotActiveOn(r, args.date) && !slotCancelled(cxF, r) && overlaps(s, e, toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5)))) busy.add(r.faculty_id)
   }
   for (const r of (plRes.data ?? []) as { faculty_id: string | null; start_time: string; duration_minutes: number }[]) {
     if (r.faculty_id) { const rs = toMinutes(r.start_time.slice(0, 5)); if (overlaps(s, e, rs, rs + r.duration_minutes)) busy.add(r.faculty_id) }
@@ -995,12 +1002,12 @@ export async function getFreeClassrooms(
   // Check weekly schedules
   const { data: wk } = await supabase
     .from('batch_schedules')
-    .select(`classroom_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`)
+    .select(`batch_id, subject_id, classroom_id, start_time, end_time, ${WEEKLY_SLOT_COLS}`)
     .in('classroom_id', rooms.map(r => r.id))
     .eq('day_of_week', dow)
-  
+  const cxR = await cancelledSlotKeys(supabase, args.date)
   for (const r of (wk ?? []) as (WeeklyRow & { classroom_id: string | null })[]) {
-    if (r.classroom_id && weeklySlotActiveOn(r, args.date) && overlaps(s, e, toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5)))) {
+    if (r.classroom_id && weeklySlotActiveOn(r, args.date) && !slotCancelled(cxR, r) && overlaps(s, e, toMinutes(r.start_time.slice(0, 5)), toMinutes(r.end_time.slice(0, 5)))) {
       busy.add(r.classroom_id)
     }
   }
@@ -1133,7 +1140,10 @@ export type BatchProgressData = {
   // Lecture completion metrics
   totalLecturesPlanned: number
   lecturesCompleted: number
-  lecturesExpected: number // How many should be done by now
+  lecturesExpected: number // classes due by today (past real classes, or marked held)
+  lecturesNotMarked: number // due but not marked held yet
+  lecturesLeft: number // still to teach, today onward
+  lecturesAfterEnd: number // planned after the batch end date
   completionPercentage: number // Actual completion (0-100%)
   
   // Buffer analysis
@@ -1164,7 +1174,7 @@ export async function getBatchProgress(
   supabase: SupabaseClient, 
   batchId: string
 ): Promise<BatchProgressData> {
-  const today = new Date().toISOString().split('T')[0]
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
   
   // Get batch basic info
   const { data: batch } = await supabase
@@ -1187,7 +1197,7 @@ export async function getBatchProgress(
   const remainingDays = Math.max(0, totalDays - elapsedDays)
   const progressPercentage = Math.min(100, Math.max(0, (elapsedDays / totalDays) * 100))
   
-  // Get all planned lectures (non-buffer)
+  // Real lectures (not spare/buffer, not cancelled markers).
   const { data: plannedLectures } = await fetchAll<Record<string, unknown>>((from, to) => supabase
     .from('batch_planners')
     .select('id, subject_id, planned_date, status, is_buffer, subjects(name)')
@@ -1196,113 +1206,71 @@ export async function getBatchProgress(
     .neq('status', 'cancelled')
     .not('subject_id', 'is', null)
     .order('id').range(from, to))
-  
-  const lectures = (plannedLectures ?? []) as unknown as Array<{
-    id: string
-    subject_id: string
-    planned_date: string
-    status: string
-    is_buffer: boolean
-    subjects: any
-  }>
-  
-  // A past lecture is done only if it was a real class (lib/audit-match).
-  const classIds = await classLectureIds(supabase, [batchId], batch.start_date, today)
+  const lectures = (plannedLectures ?? []) as unknown as Array<{ id: string; subject_id: string; planned_date: string; status: string; subjects: unknown }>
 
-  // Get buffer slots info
+  // A past lecture was DUE only if it sat on a real class of the timetable
+  // (lib/audit-match) — or was marked held anyway. "Held" = marked conducted
+  // (the audit / Edit Planner). Same rules as the Daily Audit and the planner.
+  const classIds = await classLectureIds(supabase, [batchId], batch.start_date, today)
+  const isDue = (l: { id: string; planned_date: string; status: string }) => l.planned_date < today && (classIds.has(l.id) || l.status === 'conducted')
+  const isHeld = (l: { status: string }) => l.status === 'conducted'
+
+  // Spare (buffer) classes still ahead, today → batch end — the same count the
+  // Edit Planner shows per subject, added up.
   const { data: bufferInfo } = await fetchAll<Record<string, unknown>>((from, to) => supabase
     .from('batch_planners')
-    .select('is_buffer, shifted_for_test_id')
+    .select('id, planned_date')
     .eq('batch_id', batchId)
     .eq('is_buffer', true)
+    .gte('planned_date', today)
+    .lte('planned_date', batch.end_date)
     .order('id').range(from, to))
-  
-  const buffers = (bufferInfo ?? []) as Array<{
-    is_buffer: boolean
-    shifted_for_test_id: string | null
-  }>
-  
-  const totalBufferSlots = buffers.length
-  const bufferSlotsUsed = buffers.filter(b => b.shifted_for_test_id !== null).length
-  const bufferSlotsRemaining = totalBufferSlots - bufferSlotsUsed
-  const bufferUtilizationPercentage = totalBufferSlots > 0 ? (bufferSlotsUsed / totalBufferSlots) * 100 : 0
-  
-  // Calculate lecture metrics
+  const totalBufferSlots = (bufferInfo ?? []).length
+  const bufferSlotsUsed = 0
+  const bufferSlotsRemaining = totalBufferSlots
+  const bufferUtilizationPercentage = 0
+
   const totalLecturesPlanned = lectures.length
-  const lecturesCompleted = lectures.filter(l => l.status === 'conducted').length
-  const lecturesExpected = Math.floor((progressPercentage / 100) * totalLecturesPlanned)
+  const lecturesExpected = lectures.filter(isDue).length          // due by today
+  const lecturesCompleted = lectures.filter(isHeld).length        // marked held
+  const lecturesNotMarked = lectures.filter((l) => isDue(l) && !isHeld(l)).length
+  const lecturesLeft = lectures.filter((l) => !isHeld(l) && l.planned_date >= today).length
+  const lecturesAfterEnd = lectures.filter((l) => !isHeld(l) && l.planned_date > batch.end_date).length
   const completionPercentage = totalLecturesPlanned > 0 ? (lecturesCompleted / totalLecturesPlanned) * 100 : 0
-  
-  // Subject-wise breakdown
-  const subjectMap = new Map<string, {
-    subjectId: string
-    subjectName: string
-    planned: Array<{ id: string; planned_date: string; status: string }>
-  }>()
-  
-  lectures.forEach(l => {
-    const id = l.subject_id
-    const subjectData = Array.isArray(l.subjects) ? l.subjects[0] : l.subjects
-    const name = subjectData?.name || 'Unknown Subject'
-    if (!subjectMap.has(id)) {
-      subjectMap.set(id, { subjectId: id, subjectName: name, planned: [] })
-    }
-    subjectMap.get(id)!.planned.push({ id: l.id, planned_date: l.planned_date, status: l.status })
-  })
-  
-  const subjectProgress = Array.from(subjectMap.values()).map(s => {
-    const plannedLectures = s.planned.length
-    const completedLectures = s.planned.filter(p => p.status === 'conducted' || (p.planned_date < today && classIds.has(p.id))).length
-    const expectedLectures = Math.floor((progressPercentage / 100) * plannedLectures)
-    const completionRate = plannedLectures > 0 ? (completedLectures / plannedLectures) * 100 : 0
-    const isOnTrack = completedLectures >= expectedLectures - 1 // Allow 1 lecture tolerance
-    
+
+  const subjectMap = new Map<string, { subjectId: string; subjectName: string; rows: typeof lectures }>()
+  for (const l of lectures) {
+    const nm = (Array.isArray(l.subjects) ? l.subjects[0] : l.subjects) as { name?: string } | null
+    if (!subjectMap.has(l.subject_id)) subjectMap.set(l.subject_id, { subjectId: l.subject_id, subjectName: nm?.name || 'Unknown Subject', rows: [] })
+    subjectMap.get(l.subject_id)!.rows.push(l)
+  }
+  const subjectProgress = Array.from(subjectMap.values()).map((s) => {
+    const plannedLectures = s.rows.length
+    const completedLectures = s.rows.filter(isHeld).length
+    const expectedLectures = s.rows.filter(isDue).length
     return {
-      subjectId: s.subjectId,
-      subjectName: s.subjectName,
-      plannedLectures,
-      completedLectures,
-      expectedLectures,
-      completionRate,
-      isOnTrack
+      subjectId: s.subjectId, subjectName: s.subjectName, plannedLectures, completedLectures, expectedLectures,
+      completionRate: plannedLectures > 0 ? (completedLectures / plannedLectures) * 100 : 0,
+      isOnTrack: completedLectures >= expectedLectures,
     }
-  })
-  
-  // Determine overall status
-  const lectureGap = lecturesExpected - lecturesCompleted
+  }).sort((x, y) => x.subjectName.localeCompare(y.subjectName))
+
+  // Status: lectures that can't fit before the end date are the real problem;
+  // past classes not marked held are an audit to finish.
   let status: BatchProgressStatus = 'on_track'
-  let statusMessage = ''
+  let statusMessage = `All ${lecturesExpected} class(es) due so far are marked held; ${lecturesLeft} lecture(s) left to teach.`
   const recommendations: string[] = []
-  
-  if (lectureGap <= 1) {
-    status = 'on_track'
-    statusMessage = `✅ On Track: ${lecturesCompleted}/${lecturesExpected} lectures completed as expected`
-  } else if (lectureGap <= 3) {
-    status = 'behind'
-    statusMessage = `⚠️ Slightly Behind: ${lecturesCompleted}/${lecturesExpected} lectures completed (${lectureGap} behind)`
-    recommendations.push(`Utilize ${Math.min(lectureGap, bufferSlotsRemaining)} buffer slots to catch up`)
-    if (bufferSlotsRemaining < lectureGap) {
-      recommendations.push('Consider rescheduling some lectures to weekends')
-    }
-  } else if (lectureGap > 3) {
+  if (lecturesAfterEnd > 0) {
     status = 'critically_behind'
-    statusMessage = `🔴 Critically Behind: ${lecturesCompleted}/${lecturesExpected} lectures completed (${lectureGap} behind)`
-    recommendations.push(`Immediately utilize all ${bufferSlotsRemaining} remaining buffer slots`)
-    recommendations.push('Schedule additional weekend classes')
-    recommendations.push('Review and potentially extend batch timeline')
+    statusMessage = `${lecturesAfterEnd} lecture(s) are planned after the batch end date — they don't fit.`
+    recommendations.push(`Add classes in the Batch Scheduler, or use the ${bufferSlotsRemaining} spare class(es) left, so every topic fits before ${batch.end_date}.`)
   }
-  
-  if (lecturesCompleted > lecturesExpected + 2) {
-    status = 'ahead'
-    statusMessage = `🚀 Ahead of Schedule: ${lecturesCompleted}/${lecturesExpected} lectures completed`
-    recommendations.push('Consider introducing additional practice sessions')
+  if (lecturesNotMarked > 0) {
+    if (status === 'on_track') status = 'behind'
+    if (lecturesAfterEnd === 0) statusMessage = `${lecturesNotMarked} past class(es) are not marked held yet.`
+    recommendations.push(`${lecturesNotMarked} past class(es) not marked held — audit them in Daily Audit, or mark "not held" in Edit Planner so the topic moves forward.`)
   }
-  
-  // Buffer warnings
-  if (bufferUtilizationPercentage > 75) {
-    recommendations.push(`⚠️ High buffer usage (${bufferSlotsUsed}/${totalBufferSlots} used)`)
-  }
-  
+
   return {
     batchId,
     batchName: batch.name,
@@ -1315,11 +1283,14 @@ export async function getBatchProgress(
     totalLecturesPlanned,
     lecturesCompleted,
     lecturesExpected,
+    lecturesNotMarked,
+    lecturesLeft,
+    lecturesAfterEnd,
     completionPercentage: Math.round(completionPercentage * 10) / 10,
     totalBufferSlots,
     bufferSlotsUsed,
     bufferSlotsRemaining,
-    bufferUtilizationPercentage: Math.round(bufferUtilizationPercentage * 10) / 10,
+    bufferUtilizationPercentage,
     status,
     statusMessage,
     recommendations,

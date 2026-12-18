@@ -1193,11 +1193,14 @@ export default function BatchScheduler({ scope = 'central' }: { scope?: 'central
                     }
                     const statusLabels = {
                       on_track: 'ON TRACK',
-                      behind: 'BEHIND',
-                      critically_behind: 'CRITICALLY BEHIND',
+                      behind: 'AUDIT PENDING',
+                      critically_behind: "DOESN'T FIT END DATE",
                       ahead: 'AHEAD'
                     }
-                    
+                    const row = (k: string, v: number | string, tone = '') => (
+                      <div className="flex justify-between"><span className="text-neutral-500">{k}</span><span className={`font-medium ${tone}`}>{v}</span></div>
+                    )
+
                     return (
                       <div className="mb-4 rounded-lg border border-neutral-200 bg-neutral-50/60 p-3">
                         <div className="flex items-center justify-between mb-2">
@@ -1206,89 +1209,39 @@ export default function BatchScheduler({ scope = 'central' }: { scope?: 'central
                             {statusIcons[progress.status]} {statusLabels[progress.status]}
                           </span>
                         </div>
-                        
-                        <div className="grid grid-cols-1 gap-2 mb-3 text-xs">
+
+                        <div className="grid grid-cols-1 gap-2 mb-2 text-xs">
                           <div className="bg-white rounded-lg p-2 border">
                             <div className="flex justify-between items-center mb-1">
-                              <span className="text-neutral-600 font-medium">Time Progress:</span>
-                              <span className="font-bold text-neutral-900">{progress.progressPercentage}%</span>
-                            </div>
-                            <div className="text-[11px] text-neutral-500">
-                              {progress.elapsedDays}/{progress.totalDays} days completed
-                            </div>
-                          </div>
-                          
-                          <div className="bg-white rounded-lg p-2 border">
-                            <div className="flex justify-between items-center mb-1">
-                              <span className="text-neutral-600 font-medium">Lectures Status:</span>
-                              <span className="font-bold text-neutral-900">
-                                {progress.lecturesCompleted}/{progress.lecturesExpected}
-                              </span>
+                              <span className="text-neutral-600 font-medium">Classes held:</span>
+                              <span className="font-bold text-neutral-900">{progress.lecturesCompleted}/{progress.lecturesExpected}</span>
                             </div>
                             <div className="text-[11px] space-y-0.5">
-                              <div className="flex justify-between">
-                                <span className="text-neutral-500">Expected by now:</span>
-                                <span className="font-medium">{progress.lecturesExpected}</span>
-                              </div>
-                              <div className="flex justify-between">
-                                <span className="text-neutral-500">Actually conducted:</span>
-                                <span className="font-medium">{progress.lecturesCompleted}</span>
-                              </div>
-                              <div className="flex justify-between">
-                                <span className="text-neutral-500">Total planned:</span>
-                                <span className="font-medium">{progress.totalLecturesPlanned}</span>
-                              </div>
+                              {row('Due by today (planner + timetable):', progress.lecturesExpected)}
+                              {row('Marked held (audit):', progress.lecturesCompleted)}
+                              {row('Not marked yet:', progress.lecturesNotMarked, progress.lecturesNotMarked ? 'text-amber-700' : '')}
                             </div>
                           </div>
-                          
+
                           <div className="bg-white rounded-lg p-2 border">
                             <div className="flex justify-between items-center mb-1">
-                              <span className="text-neutral-600 font-medium">Buffer Slots:</span>
-                              <span className="font-bold text-neutral-900">
-                                {progress.bufferSlotsRemaining}/{progress.totalBufferSlots}
-                              </span>
+                              <span className="text-neutral-600 font-medium">Still to teach:</span>
+                              <span className="font-bold text-neutral-900">{progress.lecturesLeft}</span>
                             </div>
-                            <div className="text-[11px] text-neutral-500">
-                              {progress.bufferSlotsUsed} used • {progress.bufferSlotsRemaining} available
+                            <div className="text-[11px] space-y-0.5">
+                              {row('Total lectures in planner:', progress.totalLecturesPlanned)}
+                              {row('Spare (buffer) classes left:', progress.bufferSlotsRemaining)}
+                              {progress.lecturesAfterEnd > 0 && row('Planned after end date:', progress.lecturesAfterEnd, 'text-red-700')}
+                              {row('Days:', `${progress.elapsedDays}/${progress.totalDays} gone`)}
                             </div>
                           </div>
                         </div>
 
-                        {(() => {
-                          const lectureGap = progress.lecturesExpected - progress.lecturesCompleted
-                          if (lectureGap === 0) return null
-                          
-                          return (
-                            <div className={`text-xs p-2.5 rounded-lg border font-medium ${lectureGap > 0 ? 'bg-red-50 border-red-200 text-red-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
-                              <div className="flex items-center justify-between">
-                                <span>
-                                  {lectureGap > 0 ? '📉 Behind Schedule:' : '📈 Ahead of Schedule:'}
-                                </span>
-                                <span className="text-lg font-bold">
-                                  {Math.abs(lectureGap)} lecture{Math.abs(lectureGap) > 1 ? 's' : ''}
-                                </span>
-                              </div>
-                              <div className="text-[11px] mt-1 opacity-90">
-                                {lectureGap > 0 
-                                  ? `Need to catch up on ${lectureGap} lecture${lectureGap > 1 ? 's' : ''}`
-                                  : `${Math.abs(lectureGap)} lecture${Math.abs(lectureGap) > 1 ? 's' : ''} ahead of expected pace`
-                                }
-                              </div>
-                            </div>
-                          )
-                        })()}
-
                         {progress.recommendations.length > 0 && (
-                          <div className="mt-2 space-y-1">
-                            {progress.recommendations.slice(0, 2).map((rec, idx) => (
+                          <div className="space-y-1">
+                            {progress.recommendations.map((rec, idx) => (
                               <p key={idx} className="text-[11px] text-neutral-600">💡 {rec}</p>
                             ))}
-                          </div>
-                        )}
-
-                        {progress.bufferUtilizationPercentage > 70 && (
-                          <div className="mt-2 text-[11px] text-amber-700 bg-amber-50 p-1.5 rounded border border-amber-200">
-                            ⚠️ High buffer usage ({progress.bufferUtilizationPercentage}%) - monitor closely
                           </div>
                         )}
                       </div>
